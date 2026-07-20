@@ -528,6 +528,88 @@ func TestIPGeoResolverUsesLocalDatabaseBeforeExternalFallback(t *testing.T) {
 	}
 }
 
+func TestIPGeoResolverMergesLocalASNWithFallbackLocation(t *testing.T) {
+	resolver := newIPGeoResolver()
+	resolver.configure(time.Hour, time.Second)
+	resolver.replaceReaders([]ipGeoDatabaseReader{{
+		source: store.IPGeoSource{ID: "asn", Name: "ASN", DataFamily: "asn", Weight: 1},
+		reader: fakeMMDBIPGeoReader(map[string]string{
+			"autonomous_system_number":       "13335",
+			"autonomous_system_organization": "Cloudflare, Inc.",
+		}),
+	}})
+	var calls atomic.Int32
+	resolver.external = func(context.Context, string) ipGeoLookupResult {
+		calls.Add(1)
+		return ipGeoLookupResult{Provider: "ip-api.com", Geo: testGeo("1.1.1.1", "US", "United States")}
+	}
+
+	first := resolver.lookupDetailed(context.Background(), "1.1.1.1")
+	second := resolver.lookupDetailed(context.Background(), "1.1.1.1")
+	if first.Geo == nil || first.Geo.CountryCode != "US" || first.Geo.ASN != "AS13335" || first.Geo.ISP != "Cloudflare, Inc." {
+		t.Fatalf("local network identity was not merged into fallback location: %#v", first)
+	}
+	if second.Geo == nil || !second.Cached || second.Geo.ASN != "AS13335" {
+		t.Fatalf("merged result was not cached: %#v", second)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("external fallback calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestIPGeoResolverRetriesFallbackAfterASNOnlyResult(t *testing.T) {
+	resolver := newIPGeoResolver()
+	resolver.configure(time.Hour, time.Second)
+	resolver.replaceReaders([]ipGeoDatabaseReader{{
+		source: store.IPGeoSource{ID: "asn", Name: "ASN", DataFamily: "asn", Weight: 1},
+		reader: fakeMMDBIPGeoReader(map[string]string{
+			"autonomous_system_number":       "15169",
+			"autonomous_system_organization": "Google LLC",
+		}),
+	}})
+	var calls atomic.Int32
+	resolver.external = func(context.Context, string) ipGeoLookupResult {
+		if calls.Add(1) == 1 {
+			return ipGeoLookupResult{Provider: "ip-api.com"}
+		}
+		return ipGeoLookupResult{Provider: "ip-api.com", Geo: testGeo("8.8.8.8", "US", "United States")}
+	}
+
+	partial := resolver.lookupDetailed(context.Background(), "8.8.8.8")
+	resolved := resolver.lookupDetailed(context.Background(), "8.8.8.8")
+	if partial.Geo == nil || partial.Geo.ASN != "AS15169" || ipGeoHasLocation(partial.Geo) {
+		t.Fatalf("unexpected first ASN-only result: %#v", partial)
+	}
+	if resolved.Geo == nil || resolved.Geo.CountryCode != "US" || resolved.Geo.ASN != "AS15169" {
+		t.Fatalf("fallback was not retried and merged: %#v", resolved)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("external fallback calls = %d, want 2", calls.Load())
+	}
+}
+
+func TestAdminIPGeoRefreshRejectsASNOnlyPartialResult(t *testing.T) {
+	srv := New(Options{
+		Config: config.Config{HTTPAddr: ":0", PublicBaseURL: "http://example.test", AdminUsername: "admin", AdminPassword: "correct admin password", IPGeoDataDir: t.TempDir()},
+		Logger: slog.Default(), Store: store.NewMemory(),
+	})
+	srv.ipGeo.replaceReaders([]ipGeoDatabaseReader{{
+		source: store.IPGeoSource{ID: "asn", Name: "ASN", DataFamily: "asn", Weight: 1},
+		reader: fakeMMDBIPGeoReader(map[string]string{
+			"autonomous_system_number":       "13335",
+			"autonomous_system_organization": "Cloudflare, Inc.",
+		}),
+	}})
+	srv.ipGeo.external = func(context.Context, string) ipGeoLookupResult {
+		return ipGeoLookupResult{Provider: "ip-api.com"}
+	}
+	cookie, csrf := adminLogin(t, srv)
+	rec := requestJSONWithSession(t, srv, http.MethodPost, "/api/admin/ip-geo/lookup", `{"ip":"1.1.1.1","refresh":true}`, cookie, csrf)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "ip_geo.refresh_failed") {
+		t.Fatalf("refresh status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestIPGeoResolverCollapsesMirrorsInSameDataFamily(t *testing.T) {
 	resolver := newIPGeoResolver()
 	resolver.configure(time.Hour, time.Second)

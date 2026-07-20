@@ -45,6 +45,7 @@ type nodeHeartbeatRequest struct {
 	BootstrapAPIVersion int                         `json:"bootstrap_api_version"`
 	VelocityVersion     string                      `json:"velocity_version"`
 	Status              *nodeDownstreamStatusReport `json:"status"`
+	CDNStatus           *nodeCDNStatusReport        `json:"cdn_status"`
 	ProtocolPack        *nodeProtocolPackReport     `json:"protocol_pack"`
 	RuntimeModule       *nodeVelocityRuntimeReport  `json:"runtime_module"`
 }
@@ -230,9 +231,7 @@ func (s *Server) handleAdminCreateNodeWithKind(w http.ResponseWriter, r *http.Re
 		api.WriteError(w, err)
 		return
 	}
-	if strings.TrimSpace(req.Kind) == "" {
-		req.Kind = kind
-	}
+	req.Kind = kind
 	s.createAdminNode(w, r, session.SubjectID, req)
 }
 
@@ -260,6 +259,18 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if err := api.DecodeJSON(r, &req); err != nil {
 		api.WriteError(w, err)
 		return
+	}
+	existing, err := s.nodes.Get(r.Context(), id)
+	if err != nil {
+		api.WriteError(w, api.NewError(http.StatusNotFound, "node.not_found", "node not found"))
+		return
+	}
+	if node.IsCDN(existing.Mode) {
+		req.RuntimeConfig, err = normalizeCDNRuntimeConfig(req.RuntimeConfig)
+		if err != nil {
+			api.WriteError(w, api.NewError(http.StatusBadRequest, "cdn.config_invalid", err.Error()))
+			return
+		}
 	}
 	n, err := s.nodes.Update(r.Context(), id, req.Name, req.RuntimeConfig)
 	if err != nil {
@@ -310,6 +321,9 @@ func (s *Server) handleAdminDisableNode(w http.ResponseWriter, r *http.Request) 
 	if err := s.nodes.Delete(r.Context(), id); err != nil {
 		api.WriteError(w, api.NewError(http.StatusNotFound, "node.not_found", "node not found"))
 		return
+	}
+	if node.IsCDN(target.Mode) {
+		_ = s.store.DeleteCDNNodeStatus(r.Context(), id)
 	}
 	s.audit(r, audit.ActorAdmin, session.SubjectID, audit.TargetNode, id, "node.disable", map[string]any{
 		"name":                 target.Name,
@@ -383,6 +397,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordNodeDownstreamStatus(r.Context(), node, req.Status, now)
+		s.recordCDNNodeStatus(r, node, req.CDNStatus, now)
 		s.recordLimboProtocolStatus(r.Context(), node, req.ProtocolPack, now)
 		s.recordVelocityRuntimeStatus(r.Context(), node, req.RuntimeModule, now)
 		api.WriteJSON(w, http.StatusOK, s.nodeSyncPayload(r.Context(), node), nil)
@@ -399,6 +414,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasBody {
 		s.recordNodeDownstreamStatus(r.Context(), node, req.Status, now)
+		s.recordCDNNodeStatus(r, node, req.CDNStatus, now)
 		s.recordLimboProtocolStatus(r.Context(), node, req.ProtocolPack, now)
 		s.recordVelocityRuntimeStatus(r.Context(), node, req.RuntimeModule, now)
 	}
@@ -1561,6 +1577,17 @@ func (s *Server) handleNodeConsumeTransferGrant(w http.ResponseWriter, r *http.R
 		}
 		s.logger.Info("cleared stale presence conflict before creating downstream presence", "profile_id", player.ID, "server_id", server.ID, "node_id", n.ID, "checked", checked, "cleared", cleared, "queued_presence_checks", queuedChecks)
 	}
+	targetData, cdnErr := s.cdnDecoratedDownstreamTarget(r.Context(), target, passport.ID, player.ID, effectiveRemoteIP)
+	if cdnErr != nil {
+		s.auditWithClientIP(r, effectiveRemoteIP, audit.ActorNode, n.ID, audit.TargetDownstreamServer, server.ID, "cdn.delivery.reject", map[string]any{
+			"reason":      cdnErr.Message,
+			"error_code":  cdnErr.Code,
+			"passport_id": passport.ID,
+			"profile_id":  player.ID,
+		})
+		api.WriteError(w, cdnErr)
+		return
+	}
 	presenceInput := store.PlayerPresence{
 		PassportID:   passport.ID,
 		ProfileID:    player.ID,
@@ -1613,7 +1640,7 @@ func (s *Server) handleNodeConsumeTransferGrant(w http.ResponseWriter, r *http.R
 		"grant":    transferGrantData(grant),
 		"player":   playerData(player),
 		"presence": presenceRows([]store.PlayerPresence{presence})[0],
-		"target":   store.DownstreamTargetData(target),
+		"target":   targetData,
 		"passport": map[string]any{
 			"id":         passport.ID,
 			"privileged": privilegedPassport,
@@ -2327,6 +2354,8 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 		data["protocol_pack"] = s.limboProtocolPackData(ctx, n.ID)
 	} else if node.IsDownstreamVelocity(n.Mode) {
 		data["runtime_module"] = s.velocityRuntimeNodeData(ctx, n.ID)
+	} else if node.IsCDN(n.Mode) {
+		data["cdn_status"] = s.cdnNodeStatusData(ctx, n)
 	}
 	return data
 }
@@ -2334,6 +2363,9 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 func (s *Server) nodeRuntimeConfig(ctx context.Context, n node.Node) map[string]any {
 	kind := node.NormalizeKind(n.Mode)
 	communication := s.nodeCommunicationSettings(ctx)
+	if kind == "cdn" {
+		return s.cdnRuntimeConfig(n, communication)
+	}
 	base := map[string]any{
 		"node_name":                       strings.TrimSpace(n.Name),
 		"server_id":                       strings.TrimSpace(n.ServerID),

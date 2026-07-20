@@ -126,6 +126,23 @@ class AuthmanClient(
         }
     }
 
+    fun reportResourcePackStatus(deliveryId: String, packId: String, status: String) {
+        if (deliveryId.isBlank()) {
+            return
+        }
+        val response = post(
+            "/api/node/downstream/resource-pack-status",
+            mapOf(
+                "delivery_id" to deliveryId,
+                "pack_id" to packId,
+                "status" to status,
+            ),
+        )
+        if (!response.ok && !response.isAccessRevoked()) {
+            throw AuthmanHttpException("report resource-pack status", response)
+        }
+    }
+
     fun banProfile(username: String, durationSeconds: Long, reason: String) {
         createBan("/api/node/bans/profile", username, durationSeconds, reason)
     }
@@ -386,6 +403,9 @@ private fun parseResourcePacks(element: JsonElement?): List<DownstreamResourcePa
             url = url,
             hash = obj.stringOr("hash", "").trim(),
             prompt = obj.stringOr("prompt", "").trim(),
+            source = obj.stringOr("source", "external").trim().ifBlank { "external" },
+            assetId = obj.stringOr("asset_id", "").trim(),
+            deliveryId = obj.stringOr("delivery_id", "").trim(),
         )
     }
 }

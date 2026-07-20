@@ -11,6 +11,8 @@ import { NodeDetailPage } from "./pages/NodeDetailPage";
 import { DownstreamServersPage } from "./pages/DownstreamServersPage";
 import { DownstreamServerDetailPage } from "./pages/DownstreamServerDetailPage";
 import { LoginPortalsPage } from "./pages/LoginPortalsPage";
+import { CDNPage } from "./pages/CDNPage";
+import { CDNNodeDetailPage } from "./pages/CDNNodeDetailPage";
 import { LimboBlueprintDetailPage } from "./pages/LimboBlueprintDetailPage";
 import { ProxyPoolPage } from "./pages/MojangPage";
 import { AuditPage } from "./pages/AuditPage";
@@ -70,6 +72,9 @@ export function App() {
         <Route path="/login-portals/messages/scenes/:scene" element={<Navigate to="/nodes" replace />} />
         <Route path="/login-portals/settings" element={<LoginPortalsPage tab="settings" />} />
         <Route path="/login-portals/:id" element={<NodeDetailPage />} />
+        <Route path="/cdn" element={<CDNPage />} />
+        <Route path="/cdn/assets" element={<Navigate to="/cdn" replace />} />
+        <Route path="/cdn/:id" element={<CDNNodeDetailPage />} />
         <Route path="/node-instances/:id" element={<NodeDetailPage />} />
         <Route path="/nodes" element={<DownstreamServersPage />} />
         <Route path="/nodes/:id/messages/dialogs/:screen" element={<PlayerDialogEditorPage />} />

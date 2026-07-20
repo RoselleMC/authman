@@ -40,6 +40,9 @@ const passportSkinSelectColumns = "passport_id, model, skin_png, skin_content_ty
 const externalAPITokenSelectColumns = "id, name, token_hash, token_fingerprint, status, created_by, call_count, last_used_at, last_used_ip, last_used_path, created_at, updated_at"
 const portalLinkSelectColumns = "id, kind, player_id, suggested_profile_id, server_id, issued_by_node_id, token_hash, status, created_at, expires_at, used_at, revoked_at"
 const ipGeoSourceSelectColumns = "id, catalog_id, name, source_type, format, data_family, source_url, github_repository, asset_pattern, homepage, license, enabled, weight, auto_update, update_interval_hours, storage_filename, original_filename, content_type, sha256, size_bytes, version, etag, last_modified, status, last_error, fields, supports_ipv4, supports_ipv6, last_checked_at, last_updated_at, next_check_at, created_at, updated_at"
+const cdnAssetSelectColumns = "id, name, filename, content_type, storage_filename, size_bytes, sha1, sha256, created_at, updated_at"
+const cdnNodeStatusSelectColumns = "node_id, observed_ip, geo, manifest_revision, cached_assets, cached_asset_ids, cached_bytes, active_transfers, active_delivery_ids, egress_bytes_per_second, completed_transfers, failed_transfers, last_sync_at, last_sync_error, reachable, probe_latency_millis, probe_error, last_probe_at, reported_at, updated_at"
+const cdnDeliverySelectColumns = "id, asset_id, node_id, passport_id, profile_id, server_id, player_ip, player_geo, status, client_status, bytes_delivered, last_error, created_at, expires_at, started_at, completed_at, updated_at"
 
 func OpenPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 	pool, err := pgxpool.New(ctx, databaseURL)
@@ -1546,6 +1549,7 @@ func (p *Postgres) FactoryResetPlayerData(ctx context.Context) error {
 		`DELETE FROM web_sessions WHERE kind = 'player'`,
 		`DELETE FROM portal_login_links`,
 		`DELETE FROM transfer_grants`,
+		`DELETE FROM cdn_deliveries`,
 		`DELETE FROM player_presences`,
 		`DELETE FROM node_actions WHERE passport_id <> '' OR profile_id <> '' OR presence_id <> ''`,
 		`DELETE FROM player_bans`,
@@ -2486,6 +2490,334 @@ func (p *Postgres) DeleteIPGeoSource(ctx context.Context, id string) error {
 	return nil
 }
 
+func (p *Postgres) ListCDNAssets(ctx context.Context) []CDNAsset {
+	rows, err := p.pool.Query(ctx, `SELECT `+cdnAssetSelectColumns+` FROM cdn_assets ORDER BY lower(name), created_at`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	assets := make([]CDNAsset, 0)
+	for rows.Next() {
+		asset, err := scanCDNAssetRow(rows)
+		if err == nil {
+			assets = append(assets, asset)
+		}
+	}
+	return assets
+}
+
+func (p *Postgres) GetCDNAsset(ctx context.Context, id string) (CDNAsset, error) {
+	asset, err := scanCDNAssetRow(p.pool.QueryRow(ctx, `SELECT `+cdnAssetSelectColumns+` FROM cdn_assets WHERE id = $1`, strings.TrimSpace(id)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CDNAsset{}, fmt.Errorf("CDN asset not found: %w", ErrNotFound)
+	}
+	return asset, err
+}
+
+func (p *Postgres) UpsertCDNAsset(ctx context.Context, asset CDNAsset) (CDNAsset, error) {
+	asset.ID = strings.TrimSpace(asset.ID)
+	if asset.ID == "" {
+		return CDNAsset{}, fmt.Errorf("CDN asset id is required")
+	}
+	if asset.CreatedAt.IsZero() {
+		asset.CreatedAt = time.Now().UTC()
+	}
+	return scanCDNAssetRow(p.pool.QueryRow(ctx, `
+		INSERT INTO cdn_assets (id, name, filename, content_type, storage_filename, size_bytes, sha1, sha256, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+		ON CONFLICT (id) DO UPDATE SET
+			name = EXCLUDED.name,
+			filename = EXCLUDED.filename,
+			content_type = EXCLUDED.content_type,
+			storage_filename = EXCLUDED.storage_filename,
+			size_bytes = EXCLUDED.size_bytes,
+			sha1 = EXCLUDED.sha1,
+			sha256 = EXCLUDED.sha256,
+			updated_at = now()
+		RETURNING `+cdnAssetSelectColumns+`
+	`, asset.ID, asset.Name, asset.Filename, asset.ContentType, asset.StorageFilename, asset.SizeBytes, asset.SHA1, asset.SHA256, asset.CreatedAt.UTC()))
+}
+
+func (p *Postgres) DeleteCDNAsset(ctx context.Context, id string, reason string, now time.Time) (int, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	id = strings.TrimSpace(id)
+	now = now.UTC()
+	cancelTag, err := tx.Exec(ctx, `
+		UPDATE cdn_deliveries
+		SET status = 'cancelled', last_error = $2, completed_at = $3, updated_at = now()
+		WHERE asset_id = $1 AND status IN ('reserved', 'started')
+	`, id, reason, now)
+	if err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM cdn_assets WHERE id = $1`, id)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return 0, fmt.Errorf("CDN asset not found: %w", ErrNotFound)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return int(cancelTag.RowsAffected()), nil
+}
+
+func (p *Postgres) GetCDNNodeStatus(ctx context.Context, nodeID string) (CDNNodeStatus, error) {
+	status, err := scanCDNNodeStatusRow(p.pool.QueryRow(ctx, `SELECT `+cdnNodeStatusSelectColumns+` FROM cdn_node_status WHERE node_id = $1`, strings.TrimSpace(nodeID)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	return status, err
+}
+
+func (p *Postgres) UpsertCDNNodeStatus(ctx context.Context, status CDNNodeStatus) (CDNNodeStatus, error) {
+	status.NodeID = strings.TrimSpace(status.NodeID)
+	if status.NodeID == "" {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node id is required")
+	}
+	if status.ReportedAt.IsZero() {
+		status.ReportedAt = time.Now().UTC()
+	}
+	geoJSON, err := marshalNullableGeo(status.Geo)
+	if err != nil {
+		return CDNNodeStatus{}, err
+	}
+	return scanCDNNodeStatusRow(p.pool.QueryRow(ctx, `
+		INSERT INTO cdn_node_status (
+			node_id, observed_ip, geo, manifest_revision, cached_assets, cached_asset_ids, cached_bytes, active_transfers,
+			active_delivery_ids, egress_bytes_per_second, completed_transfers, failed_transfers, last_sync_at, last_sync_error,
+			reachable, probe_latency_millis, probe_error, last_probe_at, reported_at, updated_at
+		)
+		VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, now())
+		ON CONFLICT (node_id) DO UPDATE SET
+			observed_ip = EXCLUDED.observed_ip,
+			geo = EXCLUDED.geo,
+			manifest_revision = EXCLUDED.manifest_revision,
+			cached_assets = EXCLUDED.cached_assets,
+			cached_asset_ids = EXCLUDED.cached_asset_ids,
+			cached_bytes = EXCLUDED.cached_bytes,
+			active_transfers = EXCLUDED.active_transfers,
+			active_delivery_ids = EXCLUDED.active_delivery_ids,
+			egress_bytes_per_second = EXCLUDED.egress_bytes_per_second,
+			completed_transfers = EXCLUDED.completed_transfers,
+			failed_transfers = EXCLUDED.failed_transfers,
+			last_sync_at = EXCLUDED.last_sync_at,
+			last_sync_error = EXCLUDED.last_sync_error,
+			reachable = EXCLUDED.reachable,
+			probe_latency_millis = EXCLUDED.probe_latency_millis,
+			probe_error = EXCLUDED.probe_error,
+			last_probe_at = EXCLUDED.last_probe_at,
+			reported_at = EXCLUDED.reported_at,
+			updated_at = now()
+		RETURNING `+cdnNodeStatusSelectColumns+`
+	`, status.NodeID, status.ObservedIP, geoJSON, status.ManifestRevision, maxInt(status.CachedAssets, 0), status.CachedAssetIDs, maxInt64(status.CachedBytes, 0), maxInt(status.ActiveTransfers, 0), status.ActiveDeliveryIDs,
+		maxInt64(status.EgressBytesPerSecond, 0), maxInt64(status.CompletedTransfers, 0), maxInt64(status.FailedTransfers, 0), status.LastSyncAt, status.LastSyncError,
+		status.Reachable, maxInt64(status.ProbeLatencyMillis, 0), status.ProbeError, status.LastProbeAt, status.ReportedAt.UTC()))
+}
+
+func (p *Postgres) UpdateCDNNodeProbeStatus(ctx context.Context, nodeID string, reachable bool, latencyMillis int64, probeError string, probedAt time.Time) (CDNNodeStatus, error) {
+	status, err := scanCDNNodeStatusRow(p.pool.QueryRow(ctx, `
+		UPDATE cdn_node_status
+		SET reachable = $2,
+			probe_latency_millis = $3,
+			probe_error = $4,
+			last_probe_at = $5,
+			updated_at = now()
+		WHERE node_id = $1
+		RETURNING `+cdnNodeStatusSelectColumns+`
+	`, strings.TrimSpace(nodeID), reachable, maxInt64(latencyMillis, 0), probeError, probedAt.UTC()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	return status, err
+}
+
+func (p *Postgres) DeleteCDNNodeStatus(ctx context.Context, nodeID string) error {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM cdn_node_status WHERE node_id = $1`, strings.TrimSpace(nodeID))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	return nil
+}
+
+func (p *Postgres) ListCDNDeliveries(ctx context.Context, nodeID string, limit int) []CDNDelivery {
+	query := `SELECT ` + cdnDeliverySelectColumns + ` FROM cdn_deliveries`
+	args := []any{}
+	if strings.TrimSpace(nodeID) != "" {
+		query += ` WHERE node_id = $1`
+		args = append(args, strings.TrimSpace(nodeID))
+	}
+	query += ` ORDER BY created_at DESC`
+	if limit > 0 {
+		args = append(args, limit)
+		query += fmt.Sprintf(` LIMIT $%d`, len(args))
+	}
+	rows, err := p.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	deliveries := make([]CDNDelivery, 0)
+	for rows.Next() {
+		delivery, err := scanCDNDeliveryRow(rows)
+		if err == nil {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	return deliveries
+}
+
+func (p *Postgres) CountActiveCDNDeliveries(ctx context.Context, nodeID string, now time.Time, reservedAfter time.Time) int {
+	var count int
+	err := p.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM cdn_deliveries
+		WHERE node_id = $1
+		  AND expires_at > $2
+		  AND (status = 'started' OR (status = 'reserved' AND created_at > $3))
+	`, strings.TrimSpace(nodeID), now.UTC(), reservedAfter.UTC()).Scan(&count)
+	if err != nil {
+		return 0
+	}
+	return count
+}
+
+func (p *Postgres) GetCDNDelivery(ctx context.Context, id string) (CDNDelivery, error) {
+	delivery, err := scanCDNDeliveryRow(p.pool.QueryRow(ctx, `SELECT `+cdnDeliverySelectColumns+` FROM cdn_deliveries WHERE id = $1`, strings.TrimSpace(id)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CDNDelivery{}, fmt.Errorf("CDN delivery not found: %w", ErrNotFound)
+	}
+	return delivery, err
+}
+
+func (p *Postgres) UpsertCDNDelivery(ctx context.Context, delivery CDNDelivery) (CDNDelivery, error) {
+	delivery.ID = strings.TrimSpace(delivery.ID)
+	if delivery.ID == "" {
+		return CDNDelivery{}, fmt.Errorf("CDN delivery id is required")
+	}
+	if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = time.Now().UTC()
+	}
+	if delivery.ExpiresAt.IsZero() {
+		delivery.ExpiresAt = delivery.CreatedAt.Add(15 * time.Minute)
+	}
+	geoJSON, err := marshalNullableGeo(delivery.PlayerGeo)
+	if err != nil {
+		return CDNDelivery{}, err
+	}
+	return scanCDNDeliveryRow(p.pool.QueryRow(ctx, `
+		INSERT INTO cdn_deliveries (
+			id, asset_id, node_id, passport_id, profile_id, server_id, player_ip, player_geo,
+			status, client_status, bytes_delivered, last_error, created_at, expires_at, started_at, completed_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, now())
+		ON CONFLICT (id) DO UPDATE SET
+			asset_id = EXCLUDED.asset_id,
+			node_id = EXCLUDED.node_id,
+			passport_id = EXCLUDED.passport_id,
+			profile_id = EXCLUDED.profile_id,
+			server_id = EXCLUDED.server_id,
+			player_ip = EXCLUDED.player_ip,
+			player_geo = EXCLUDED.player_geo,
+			status = EXCLUDED.status,
+			client_status = EXCLUDED.client_status,
+			bytes_delivered = EXCLUDED.bytes_delivered,
+			last_error = EXCLUDED.last_error,
+			expires_at = EXCLUDED.expires_at,
+			started_at = EXCLUDED.started_at,
+			completed_at = EXCLUDED.completed_at,
+			updated_at = now()
+		RETURNING `+cdnDeliverySelectColumns+`
+	`, delivery.ID, delivery.AssetID, delivery.NodeID, delivery.PassportID, delivery.ProfileID, delivery.ServerID, delivery.PlayerIP, geoJSON,
+		delivery.Status, delivery.ClientStatus, maxInt64(delivery.BytesDelivered, 0), delivery.LastError, delivery.CreatedAt.UTC(), delivery.ExpiresAt.UTC(), delivery.StartedAt, delivery.CompletedAt))
+}
+
+func (p *Postgres) ReserveCDNDelivery(ctx context.Context, delivery CDNDelivery, maxConcurrent int, reportedActive int, reservedAfter time.Time) (CDNDelivery, bool, error) {
+	delivery.ID = strings.TrimSpace(delivery.ID)
+	delivery.NodeID = strings.TrimSpace(delivery.NodeID)
+	if delivery.ID == "" || delivery.NodeID == "" {
+		return CDNDelivery{}, false, fmt.Errorf("CDN delivery id and node id are required")
+	}
+	if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = time.Now().UTC()
+	}
+	if delivery.ExpiresAt.IsZero() {
+		delivery.ExpiresAt = delivery.CreatedAt.Add(15 * time.Minute)
+	}
+	geoJSON, err := marshalNullableGeo(delivery.PlayerGeo)
+	if err != nil {
+		return CDNDelivery{}, false, err
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return CDNDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	if maxConcurrent > 0 {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, delivery.NodeID); err != nil {
+			return CDNDelivery{}, false, err
+		}
+		var assigned int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)
+			FROM cdn_deliveries
+			WHERE node_id = $1
+			  AND expires_at > $2
+			  AND (status = 'started' OR (status = 'reserved' AND created_at > $3))
+		`, delivery.NodeID, delivery.CreatedAt.UTC(), reservedAfter.UTC()).Scan(&assigned); err != nil {
+			return CDNDelivery{}, false, err
+		}
+		if maxInt(assigned, reportedActive) >= maxConcurrent {
+			return CDNDelivery{}, false, nil
+		}
+	}
+	delivery, err = scanCDNDeliveryRow(tx.QueryRow(ctx, `
+		INSERT INTO cdn_deliveries (
+			id, asset_id, node_id, passport_id, profile_id, server_id, player_ip, player_geo,
+			status, client_status, bytes_delivered, last_error, created_at, expires_at, started_at, completed_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, now())
+		RETURNING `+cdnDeliverySelectColumns+`
+	`, delivery.ID, delivery.AssetID, delivery.NodeID, delivery.PassportID, delivery.ProfileID, delivery.ServerID, delivery.PlayerIP, geoJSON,
+		delivery.Status, delivery.ClientStatus, maxInt64(delivery.BytesDelivered, 0), delivery.LastError, delivery.CreatedAt.UTC(), delivery.ExpiresAt.UTC(), delivery.StartedAt, delivery.CompletedAt))
+	if err != nil {
+		return CDNDelivery{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CDNDelivery{}, false, err
+	}
+	return delivery, true, nil
+}
+
+func (p *Postgres) ExpireCDNDeliveries(ctx context.Context, now time.Time, reason string) int {
+	now = now.UTC()
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE cdn_deliveries
+		SET status = 'expired', last_error = $2, completed_at = $1, updated_at = now()
+		WHERE expires_at <= $1 AND status IN ('reserved', 'started')
+	`, now, reason)
+	if err != nil {
+		return 0
+	}
+	return int(tag.RowsAffected())
+}
+
+func (p *Postgres) DeleteCDNDeliveriesBefore(ctx context.Context, before time.Time) int {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM cdn_deliveries WHERE created_at < $1`, before.UTC())
+	if err != nil {
+		return 0
+	}
+	return int(tag.RowsAffected())
+}
+
 func (p *Postgres) GetSystemSetting(ctx context.Context, key string) (map[string]any, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -2507,6 +2839,44 @@ func (p *Postgres) GetSystemSetting(ctx context.Context, key string) (map[string
 		value = map[string]any{}
 	}
 	return value, nil
+}
+
+func (p *Postgres) GetOrCreateSystemSetting(ctx context.Context, key string, value map[string]any) (map[string]any, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, fmt.Errorf("system setting key is required")
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO system_settings (key, value, updated_at)
+		VALUES ($1, $2::jsonb, now())
+		ON CONFLICT (key) DO NOTHING
+	`, key, raw); err != nil {
+		return nil, err
+	}
+	var selected []byte
+	if err := tx.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = $1`, key).Scan(&selected); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if err := json.Unmarshal(selected, &result); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		result = map[string]any{}
+	}
+	return result, nil
 }
 
 func (p *Postgres) SetSystemSetting(ctx context.Context, key string, value map[string]any) error {
@@ -4456,6 +4826,20 @@ func minInt(a, b int) int {
 	return b
 }
 
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func scanNodeRow(row playerScanner) (node.Node, error) {
 	var n node.Node
 	var runtimeRaw []byte
@@ -4491,6 +4875,78 @@ func scanIPGeoSourceRow(row playerScanner) (IPGeoSource, error) {
 		&source.CreatedAt, &source.UpdatedAt,
 	)
 	return source, err
+}
+
+func scanCDNAssetRow(row playerScanner) (CDNAsset, error) {
+	var asset CDNAsset
+	err := row.Scan(
+		&asset.ID,
+		&asset.Name,
+		&asset.Filename,
+		&asset.ContentType,
+		&asset.StorageFilename,
+		&asset.SizeBytes,
+		&asset.SHA1,
+		&asset.SHA256,
+		&asset.CreatedAt,
+		&asset.UpdatedAt,
+	)
+	return asset, err
+}
+
+func scanCDNNodeStatusRow(row playerScanner) (CDNNodeStatus, error) {
+	var status CDNNodeStatus
+	var geoRaw []byte
+	err := row.Scan(
+		&status.NodeID,
+		&status.ObservedIP,
+		&geoRaw,
+		&status.ManifestRevision,
+		&status.CachedAssets,
+		&status.CachedAssetIDs,
+		&status.CachedBytes,
+		&status.ActiveTransfers,
+		&status.ActiveDeliveryIDs,
+		&status.EgressBytesPerSecond,
+		&status.CompletedTransfers,
+		&status.FailedTransfers,
+		&status.LastSyncAt,
+		&status.LastSyncError,
+		&status.Reachable,
+		&status.ProbeLatencyMillis,
+		&status.ProbeError,
+		&status.LastProbeAt,
+		&status.ReportedAt,
+		&status.UpdatedAt,
+	)
+	status.Geo = unmarshalIPGeo(geoRaw)
+	return status, err
+}
+
+func scanCDNDeliveryRow(row playerScanner) (CDNDelivery, error) {
+	var delivery CDNDelivery
+	var geoRaw []byte
+	err := row.Scan(
+		&delivery.ID,
+		&delivery.AssetID,
+		&delivery.NodeID,
+		&delivery.PassportID,
+		&delivery.ProfileID,
+		&delivery.ServerID,
+		&delivery.PlayerIP,
+		&geoRaw,
+		&delivery.Status,
+		&delivery.ClientStatus,
+		&delivery.BytesDelivered,
+		&delivery.LastError,
+		&delivery.CreatedAt,
+		&delivery.ExpiresAt,
+		&delivery.StartedAt,
+		&delivery.CompletedAt,
+		&delivery.UpdatedAt,
+	)
+	delivery.PlayerGeo = unmarshalIPGeo(geoRaw)
+	return delivery, err
 }
 
 func scanPresenceRow(row playerScanner) (PlayerPresence, error) {
@@ -5430,6 +5886,80 @@ CREATE TABLE IF NOT EXISTS ip_geo_sources (
 CREATE INDEX IF NOT EXISTS ip_geo_sources_due_idx
 	ON ip_geo_sources (next_check_at)
 	WHERE auto_update = true;
+
+CREATE TABLE IF NOT EXISTS cdn_assets (
+	id text PRIMARY KEY,
+	name text NOT NULL,
+	filename text NOT NULL,
+	content_type text NOT NULL DEFAULT 'application/zip',
+	storage_filename text NOT NULL,
+	size_bytes bigint NOT NULL CHECK (size_bytes >= 0),
+	sha1 text NOT NULL,
+	sha256 text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS cdn_assets_updated_at_idx ON cdn_assets (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS cdn_node_status (
+	node_id text PRIMARY KEY REFERENCES velocity_nodes(id) ON DELETE CASCADE,
+	observed_ip text NOT NULL DEFAULT '',
+	geo jsonb,
+	manifest_revision text NOT NULL DEFAULT '',
+	cached_assets integer NOT NULL DEFAULT 0 CHECK (cached_assets >= 0),
+	cached_asset_ids text[] NOT NULL DEFAULT ARRAY[]::text[],
+	cached_bytes bigint NOT NULL DEFAULT 0 CHECK (cached_bytes >= 0),
+	active_transfers integer NOT NULL DEFAULT 0 CHECK (active_transfers >= 0),
+	active_delivery_ids text[] NOT NULL DEFAULT ARRAY[]::text[],
+	egress_bytes_per_second bigint NOT NULL DEFAULT 0 CHECK (egress_bytes_per_second >= 0),
+	completed_transfers bigint NOT NULL DEFAULT 0 CHECK (completed_transfers >= 0),
+	failed_transfers bigint NOT NULL DEFAULT 0 CHECK (failed_transfers >= 0),
+	last_sync_at timestamptz,
+	last_sync_error text NOT NULL DEFAULT '',
+	reachable boolean NOT NULL DEFAULT false,
+	probe_latency_millis bigint NOT NULL DEFAULT 0 CHECK (probe_latency_millis >= 0),
+	probe_error text NOT NULL DEFAULT '',
+	last_probe_at timestamptz,
+	reported_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE cdn_node_status ADD COLUMN IF NOT EXISTS cached_asset_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+ALTER TABLE cdn_node_status ADD COLUMN IF NOT EXISTS active_delivery_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+ALTER TABLE cdn_node_status ADD COLUMN IF NOT EXISTS probe_error text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS cdn_node_status_reported_at_idx ON cdn_node_status (reported_at DESC);
+
+CREATE TABLE IF NOT EXISTS cdn_deliveries (
+	id text PRIMARY KEY,
+	asset_id text NOT NULL,
+	node_id text NOT NULL,
+	passport_id text NOT NULL DEFAULT '',
+	profile_id text NOT NULL DEFAULT '',
+	server_id text NOT NULL DEFAULT '',
+	player_ip text NOT NULL DEFAULT '',
+	player_geo jsonb,
+	status text NOT NULL DEFAULT 'reserved',
+	client_status text NOT NULL DEFAULT '',
+	bytes_delivered bigint NOT NULL DEFAULT 0 CHECK (bytes_delivered >= 0),
+	last_error text NOT NULL DEFAULT '',
+	created_at timestamptz NOT NULL DEFAULT now(),
+	expires_at timestamptz NOT NULL,
+	started_at timestamptz,
+	completed_at timestamptz,
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS cdn_deliveries_node_created_idx ON cdn_deliveries (node_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS cdn_deliveries_profile_created_idx ON cdn_deliveries (profile_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS cdn_deliveries_status_expires_idx ON cdn_deliveries (status, expires_at);
+CREATE INDEX IF NOT EXISTS cdn_deliveries_node_active_idx
+	ON cdn_deliveries (node_id, expires_at, created_at)
+	WHERE status IN ('reserved', 'started');
+CREATE INDEX IF NOT EXISTS cdn_deliveries_asset_active_idx
+	ON cdn_deliveries (asset_id, status)
+	WHERE status IN ('reserved', 'started');
 
 CREATE TABLE IF NOT EXISTS passport_premium_textures (
 	passport_id text PRIMARY KEY REFERENCES passports(uuid) ON DELETE CASCADE,

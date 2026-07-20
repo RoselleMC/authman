@@ -20,6 +20,7 @@ const NAV: Array<{ to: string; key: string; icon: string; permission?: string }>
   { to: "/profiles", key: "nav.admin.profiles", icon: "users", permission: "players.read" },
   { to: "/login-portals", key: "nav.admin.loginPortals", icon: "layers", permission: "nodes.read" },
   { to: "/nodes", key: "nav.admin.nodes", icon: "server", permission: "servers.read" },
+  { to: "/cdn", key: "nav.admin.cdn", icon: "globe", permission: "nodes.read" },
   { to: "/proxies", key: "nav.admin.proxies", icon: "activity", permission: "mojang.read" },
   { to: "/audit", key: "nav.admin.audit", icon: "list", permission: "audit.read" },
   { to: "/settings", key: "nav.admin.settings", icon: "settings", permission: "settings.read" },
@@ -30,6 +31,7 @@ function titleFor(pathname: string, t: (k: string) => string): string {
   if (pathname.startsWith("/profiles/")) return t("admin.profiles.identity");
   if (pathname.startsWith("/audit/")) return t("admin.audit.detail");
   if (pathname.startsWith("/login-portals")) return t("nav.admin.loginPortals");
+  if (pathname.startsWith("/cdn")) return t("nav.admin.cdn");
   if (pathname.startsWith("/nodes/")) return t("nav.admin.nodes");
   if (pathname.startsWith("/servers/")) return t("nav.admin.nodes");
   for (const item of NAV) {

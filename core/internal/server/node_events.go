@@ -367,6 +367,8 @@ func (s *Server) nodeSyncPayload(ctx context.Context, n node.Node) map[string]an
 		payload["protocol_pack"] = s.limboProtocolPackData(ctx, n.ID)
 	} else if node.IsDownstreamVelocity(n.Mode) {
 		payload["runtime_module"] = s.velocityRuntimeNodeData(ctx, n.ID)
+	} else if node.IsCDN(n.Mode) {
+		payload["cdn_manifest"] = s.cdnManifestData(ctx)
 	}
 	return payload
 }

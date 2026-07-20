@@ -12,6 +12,7 @@ services:
       AUTHMAN_PUBLIC_BASE_URL: "${AUTHMAN_PUBLIC_BASE_URL:-http://localhost:18081}"
       AUTHMAN_PLAYER_PORTAL_BASE_URL: "${AUTHMAN_PLAYER_PORTAL_BASE_URL:-http://localhost:18082}"
       AUTHMAN_IP_GEO_DATA_DIR: "/var/lib/authman/ipgeo"
+      AUTHMAN_FILE_DATA_DIR: "/var/lib/authman/files"
       AUTHMAN_DEFAULT_LOCALE: "zh"
       AUTHMAN_ADMIN_USERNAME: "admin"
       AUTHMAN_ADMIN_EMAIL: "admin@authman.local"
@@ -25,6 +26,7 @@ services:
         condition: service_healthy
     volumes:
       - ipgeo-data:/var/lib/authman/ipgeo
+      - file-data:/var/lib/authman/files
 
   postgres:
     image: postgres:17-alpine
@@ -64,3 +66,4 @@ services:
 volumes:
   postgres-data:
   ipgeo-data:
+  file-data:

@@ -225,6 +225,8 @@ func NormalizeKind(value string) string {
 		return "limbo_portal"
 	case "downstream", "downstream_velocity", "velocity", "gate":
 		return "downstream_velocity"
+	case "cdn", "resource_cdn", "resource-pack-cdn", "resource_pack_cdn":
+		return "cdn"
 	default:
 		return "downstream_velocity"
 	}
@@ -236,6 +238,10 @@ func IsLimboPortal(value string) bool {
 
 func IsDownstreamVelocity(value string) bool {
 	return NormalizeKind(value) == "downstream_velocity"
+}
+
+func IsCDN(value string) bool {
+	return NormalizeKind(value) == "cdn"
 }
 
 func (r *Registry) List(ctx context.Context) []Node {

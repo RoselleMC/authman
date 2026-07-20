@@ -487,8 +487,8 @@ export async function unbindProfilePassport(id: string, passportId: string): Pro
 export interface VelocityNode {
   id: string;
   name: string;
-  mode: "limbo_portal" | "downstream_velocity";
-  kind: "limbo_portal" | "downstream_velocity";
+  mode: "limbo_portal" | "downstream_velocity" | "cdn";
+  kind: "limbo_portal" | "downstream_velocity" | "cdn";
   server_id: string;
   server_label: string;
   runtime_config?: PortalRuntimeConfig;
@@ -501,6 +501,7 @@ export interface VelocityNode {
   created_at: string;
   protocol_pack?: LimboProtocolPackState;
   runtime_module?: VelocityRuntimeNodeState;
+  cdn_status?: CDNNodeStatus;
 }
 
 export interface VelocityRuntimeRelease {
@@ -565,8 +566,8 @@ export interface LimboProtocolPackState {
   error?: string;
 }
 
-export async function fetchNodes(kind: "limbo_portal" | "downstream_velocity" | "all" = "all", filters: ListFilters = {}): Promise<ListResult<VelocityNode>> {
-  const path = kind === "limbo_portal" ? "/admin/login-portals" : kind === "downstream_velocity" ? "/admin/downstream/nodes" : "/admin/nodes";
+export async function fetchNodes(kind: "limbo_portal" | "downstream_velocity" | "cdn" | "all" = "all", filters: ListFilters = {}): Promise<ListResult<VelocityNode>> {
+  const path = kind === "limbo_portal" ? "/admin/login-portals" : kind === "downstream_velocity" ? "/admin/downstream/nodes" : kind === "cdn" ? "/admin/cdn/nodes" : "/admin/nodes";
   const res = await apiFetch<VelocityNode[]>(path, { query: filters });
   return listResult(res.data, res.meta);
 }
@@ -649,9 +650,140 @@ export async function disableNode(id: string): Promise<void> {
 export async function deleteNode(id: string): Promise<void> {
   await apiFetch<null>(`/admin/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
-export async function createNode(input: { name: string; kind?: "limbo_portal" | "downstream_velocity"; server_id?: string }): Promise<{ token_once: string; token_fingerprint: string; node: VelocityNode }> {
-  const path = input.kind === "limbo_portal" ? "/admin/login-portals" : input.kind === "downstream_velocity" ? "/admin/downstream/nodes" : "/admin/nodes";
+export async function createNode(input: { name: string; kind?: "limbo_portal" | "downstream_velocity" | "cdn"; server_id?: string }): Promise<{ token_once: string; token_fingerprint: string; node: VelocityNode }> {
+  const path = input.kind === "limbo_portal" ? "/admin/login-portals" : input.kind === "downstream_velocity" ? "/admin/downstream/nodes" : input.kind === "cdn" ? "/admin/cdn/nodes" : "/admin/nodes";
   const res = await apiFetch<{ token_once: string; token_fingerprint: string; node: VelocityNode }>(path, { method: "POST", body: input });
+  return res.data;
+}
+
+export interface CDNNodeStatus {
+  node_id: string;
+  observed_ip: string;
+  geo?: import("@authman/shared").IPGeo | null;
+  detected_geo?: import("@authman/shared").IPGeo | null;
+  manifest_revision: string;
+  current_manifest_revision: string;
+  manifest_current: boolean;
+  cached_assets: number;
+  cached_asset_ids: string[];
+  cached_bytes: number;
+  active_transfers: number;
+  active_delivery_ids: string[];
+  egress_bytes_per_second: number;
+  completed_transfers: number;
+  failed_transfers: number;
+  success_rate: number;
+  last_sync_at: string | null;
+  last_sync_error: string;
+  reachable: boolean;
+  probe_latency_millis: number;
+  probe_error: string;
+  last_probe_at: string | null;
+  heartbeat_fresh: boolean;
+  reported_at: string | null;
+  updated_at: string | null;
+  ready: boolean;
+}
+
+export interface CDNNode extends VelocityNode {
+  kind: "cdn";
+  mode: "cdn";
+  cdn_status: CDNNodeStatus;
+}
+
+export interface CDNAssetUsage {
+  id: string;
+  slug: string;
+  display_name: string;
+}
+
+export interface CDNAsset {
+  id: string;
+  name: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha1: string;
+  sha256: string;
+  used_by: CDNAssetUsage[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CDNDelivery {
+  id: string;
+  asset_id: string;
+  node_id: string;
+  passport_id: string;
+  profile_id: string;
+  profile_name: string;
+  server_id: string;
+  player_ip: string;
+  player_geo?: import("@authman/shared").IPGeo | null;
+  status: "reserved" | "started" | "completed" | "failed" | "expired" | "cancelled" | string;
+  client_status: string;
+  bytes_delivered: number;
+  last_error: string;
+  created_at: string;
+  expires_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export async function fetchCDNNodes(filters: ListFilters = {}): Promise<ListResult<CDNNode>> {
+  const res = await apiFetch<CDNNode[]>("/admin/cdn/nodes", { query: filters });
+  return listResult(res.data, res.meta);
+}
+
+export async function fetchCDNNode(id: string): Promise<CDNNode> {
+  const res = await apiFetch<CDNNode>(`/admin/cdn/nodes/${encodeURIComponent(id)}`);
+  return res.data;
+}
+
+export async function updateCDNNode(id: string, input: { name: string; runtime_config: PortalRuntimeConfig }): Promise<CDNNode> {
+  const res = await apiFetch<CDNNode>(`/admin/cdn/nodes/${encodeURIComponent(id)}`, { method: "PUT", body: input });
+  return res.data;
+}
+
+export async function rotateCDNNodeToken(id: string): Promise<{ token_once: string; token_fingerprint: string }> {
+  const res = await apiFetch<{ token_once: string; token_fingerprint: string }>(`/admin/cdn/nodes/${encodeURIComponent(id)}/rotate`, { method: "POST" });
+  return res.data;
+}
+
+export async function deleteCDNNode(id: string): Promise<void> {
+  await apiFetch<null>(`/admin/cdn/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function probeCDNNode(id: string): Promise<CDNNodeStatus> {
+  const res = await apiFetch<CDNNodeStatus>(`/admin/cdn/nodes/${encodeURIComponent(id)}/probe`, { method: "POST", body: {} });
+  return res.data;
+}
+
+export async function fetchCDNNodeDeliveries(id: string): Promise<CDNDelivery[]> {
+  const res = await apiFetch<CDNDelivery[]>(`/admin/cdn/nodes/${encodeURIComponent(id)}/deliveries`);
+  return res.data;
+}
+
+export async function fetchCDNAssets(): Promise<CDNAsset[]> {
+  const res = await apiFetch<CDNAsset[]>("/admin/cdn/assets");
+  return res.data;
+}
+
+export async function uploadCDNAsset(file: File, name: string): Promise<CDNAsset> {
+  const form = new FormData();
+  form.set("file", file);
+  if (name.trim()) form.set("name", name.trim());
+  return multipartFetch<CDNAsset>("/admin/cdn/assets", { method: "POST", body: form });
+}
+
+export async function updateCDNAsset(id: string, name: string): Promise<CDNAsset> {
+  const res = await apiFetch<CDNAsset>(`/admin/cdn/assets/${encodeURIComponent(id)}`, { method: "PUT", body: { name } });
+  return res.data;
+}
+
+export async function deleteCDNAsset(id: string): Promise<{ references_removed: number }> {
+  const res = await apiFetch<{ references_removed: number }>(`/admin/cdn/assets/${encodeURIComponent(id)}`, { method: "DELETE" });
   return res.data;
 }
 
@@ -668,6 +800,29 @@ export interface PortalRuntimeConfig {
   chat_cooldown_millis?: number;
   auth_timeout_seconds?: number;
   completion_delay_seconds?: number;
+
+  public_base_url?: string;
+  serving_enabled?: boolean;
+  sync_interval_seconds?: number;
+  sync_download_timeout_seconds?: number;
+  health_probe_interval_seconds?: number;
+  health_probe_path?: string;
+  max_concurrent_transfers?: number;
+  max_bandwidth_mbps?: number;
+  per_transfer_bandwidth_mbps?: number;
+  selection_weight?: number;
+  ticket_ttl_seconds?: number;
+  scope_level?: "global" | "country" | "region" | "city";
+  scope_country_code?: string;
+  scope_region?: string;
+  scope_city?: string;
+  location_mode?: "auto" | "manual";
+  location_country_code?: string;
+  location_country?: string;
+  location_region?: string;
+  location_city?: string;
+  location_latitude?: number | null;
+  location_longitude?: number | null;
   transfer_cookie_key?: string;
   gate_initial_server?: string;
   gate_holding_server?: string;
@@ -1304,6 +1459,21 @@ export interface DownstreamResourcePack {
   url: string;
   hash?: string;
   prompt?: string;
+  source?: "external" | "cdn";
+  asset_id?: string;
+  asset?: DownstreamResourcePackAsset | null;
+}
+
+export interface DownstreamResourcePackAsset {
+  id: string;
+  name: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha1: string;
+  sha256: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface DownstreamServerPrivilegedPassport extends PassportRow {
@@ -1337,6 +1507,36 @@ export async function createDownstreamServer(input: DownstreamServerInput): Prom
 }
 export async function updateDownstreamServer(id: string, input: DownstreamServerInput): Promise<DownstreamServer> {
   const res = await apiFetch<DownstreamServer>(`/admin/downstream-servers/${encodeURIComponent(id)}`, { method: "PUT", body: input });
+  return res.data;
+}
+export async function fetchDownstreamServerResourcePacks(id: string): Promise<DownstreamResourcePack[]> {
+  const res = await apiFetch<DownstreamResourcePack[]>(`/admin/downstream-servers/${encodeURIComponent(id)}/resource-packs`);
+  return res.data;
+}
+export async function upsertDownstreamServerResourcePack(id: string, pack: DownstreamResourcePack): Promise<DownstreamServer> {
+  const packID = String(pack.id || "").trim();
+  const res = await apiFetch<DownstreamServer>(`/admin/downstream-servers/${encodeURIComponent(id)}/resource-packs/${encodeURIComponent(packID)}`, {
+    method: "PUT",
+    body: {
+      name: String(pack.name || "").trim(),
+      source: pack.source === "cdn" ? "cdn" : "external",
+      url: pack.source === "cdn" ? "" : String(pack.url || "").trim(),
+      hash: pack.source === "cdn" ? "" : String(pack.hash || "").trim(),
+      prompt: String(pack.prompt || "").trim(),
+    },
+  });
+  return res.data;
+}
+export async function uploadDownstreamServerResourcePack(id: string, pack: DownstreamResourcePack, file: File): Promise<DownstreamServer> {
+  const packID = String(pack.id || "").trim();
+  const form = new FormData();
+  form.set("file", file);
+  form.set("name", String(pack.name || "").trim());
+  form.set("prompt", String(pack.prompt || "").trim());
+  return multipartFetch<DownstreamServer>(`/admin/downstream-servers/${encodeURIComponent(id)}/resource-packs/${encodeURIComponent(packID)}/file`, { method: "POST", body: form });
+}
+export async function deleteDownstreamServerResourcePack(id: string, packID: string): Promise<DownstreamServer> {
+  const res = await apiFetch<DownstreamServer>(`/admin/downstream-servers/${encodeURIComponent(id)}/resource-packs/${encodeURIComponent(packID)}`, { method: "DELETE" });
   return res.data;
 }
 export async function uploadDownstreamServerIcon(id: string, file: File): Promise<DownstreamServer> {

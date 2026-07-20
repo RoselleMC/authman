@@ -36,6 +36,9 @@ data class DownstreamResourcePack(
     val url: String,
     val hash: String,
     val prompt: String,
+    val source: String = "external",
+    val assetId: String = "",
+    val deliveryId: String = "",
 )
 
 data class DownstreamServerOption(

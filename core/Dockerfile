@@ -18,7 +18,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/authman ./core/cmd/authman
 
 FROM alpine:3.21
 RUN adduser -D -H -u 10001 authman \
-    && mkdir -p /var/lib/authman/ipgeo \
+    && mkdir -p /var/lib/authman/ipgeo /var/lib/authman/files \
     && chown -R authman:authman /var/lib/authman
 COPY --from=build /out/authman /usr/local/bin/authman
 COPY --from=web-build /src/core/web/dist /usr/share/authman/core-web

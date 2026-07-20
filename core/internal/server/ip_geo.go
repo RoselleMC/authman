@@ -82,12 +82,15 @@ func (r *ipGeoResolver) lookupLocalOnly(ip string) *identity.IPGeo {
 	if result.Geo == nil {
 		return nil
 	}
-	r.cacheResult(ip, result, now)
+	if ipGeoHasLocation(result.Geo) {
+		r.cacheResult(ip, result, now)
+	}
 	return cloneGeo(result.Geo)
 }
 
 func (r *ipGeoResolver) lookupBatch(ctx context.Context, ips []string) map[string]*identity.IPGeo {
 	resolved := make(map[string]*identity.IPGeo, len(ips))
+	partials := make(map[string]*identity.IPGeo, len(ips))
 	unresolved := make([]string, 0, len(ips))
 	seen := make(map[string]struct{}, len(ips))
 	for _, raw := range ips {
@@ -100,8 +103,11 @@ func (r *ipGeoResolver) lookupBatch(ctx context.Context, ips []string) map[strin
 		}
 		seen[ip] = struct{}{}
 		if geo := r.lookupLocalOnly(ip); geo != nil {
-			resolved[ip] = geo
-			continue
+			if ipGeoHasLocation(geo) {
+				resolved[ip] = geo
+				continue
+			}
+			partials[ip] = geo
 		}
 		if publicIP(ip) {
 			unresolved = append(unresolved, ip)
@@ -126,10 +132,13 @@ func (r *ipGeoResolver) lookupBatch(ctx context.Context, ips []string) map[strin
 		now := r.nowTime()
 		for _, ip := range batchIPs {
 			result := batch[ip]
+			result.Geo = mergeIPGeo(partials[ip], result.Geo)
 			if result.Geo == nil {
 				continue
 			}
-			r.cacheResult(ip, result, now)
+			if ipGeoHasLocation(result.Geo) {
+				r.cacheResult(ip, result, now)
+			}
 			resolved[ip] = cloneGeo(result.Geo)
 		}
 	}
@@ -157,7 +166,7 @@ func (r *ipGeoResolver) lookupDetailed(ctx context.Context, ip string) ipGeoLook
 	}
 
 	result := r.resolveFresh(ctx, ip, parsed)
-	if result.Geo == nil {
+	if result.Geo == nil || !ipGeoHasLocation(result.Geo) {
 		// Failures deliberately remain uncached so the next request retries.
 		return result
 	}
@@ -179,7 +188,7 @@ func (r *ipGeoResolver) refreshDetailed(ctx context.Context, ip string) ipGeoLoo
 	}
 
 	result := r.resolveFresh(ctx, ip, parsed)
-	if result.Geo != nil {
+	if result.Geo != nil && ipGeoHasLocation(result.Geo) {
 		r.cacheResult(ip, result, r.nowTime())
 	}
 	return result
@@ -187,16 +196,59 @@ func (r *ipGeoResolver) refreshDetailed(ctx context.Context, ip string) ipGeoLoo
 
 func (r *ipGeoResolver) resolveFresh(ctx context.Context, ip string, parsed net.IP) ipGeoLookupResult {
 	result := r.lookupLocal(parsed)
-	if result.Geo == nil {
+	if result.Geo == nil || !ipGeoHasLocation(result.Geo) {
+		localGeo := cloneGeo(result.Geo)
 		fetchExternal := r.fetchExternal
 		if r.external != nil {
 			fetchExternal = r.external
 		}
 		fallback := fetchExternal(ctx, ip)
 		fallback.Evidence = append(result.Evidence, fallback.Evidence...)
+		fallback.Geo = mergeIPGeo(localGeo, fallback.Geo)
+		if fallback.Geo == nil {
+			fallback.Geo = localGeo
+		}
 		result = fallback
 	}
 	return result
+}
+
+func ipGeoHasLocation(geo *identity.IPGeo) bool {
+	if geo == nil {
+		return false
+	}
+	if strings.TrimSpace(geo.CountryCode) != "" || (geo.Latitude != nil && geo.Longitude != nil) {
+		return true
+	}
+	for _, locale := range geo.Locales {
+		if strings.TrimSpace(locale.Country) != "" || strings.TrimSpace(locale.Region) != "" || strings.TrimSpace(locale.City) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Local ASN databases can enrich a location supplied by the direct fallback.
+// Prefer local network identity because it is refreshed independently from the
+// external geolocation service.
+func mergeIPGeo(local *identity.IPGeo, fallback *identity.IPGeo) *identity.IPGeo {
+	if local == nil {
+		return cloneGeo(fallback)
+	}
+	if fallback == nil {
+		return cloneGeo(local)
+	}
+	merged := cloneGeo(fallback)
+	if strings.TrimSpace(local.IP) != "" {
+		merged.IP = local.IP
+	}
+	if strings.TrimSpace(local.ISP) != "" {
+		merged.ISP = local.ISP
+	}
+	if strings.TrimSpace(local.ASN) != "" {
+		merged.ASN = local.ASN
+	}
+	return merged
 }
 
 func (r *ipGeoResolver) cacheResult(ip string, result ipGeoLookupResult, now time.Time) {
@@ -309,6 +361,8 @@ func ipAPIResult(ip string, en ipAPIResponse, zh ipAPIResponse) ipGeoLookupResul
 		CountryCode: strings.ToUpper(base.countryCode),
 		ISP:         base.isp,
 		ASN:         base.asn,
+		Latitude:    cloneFloat64(base.latitude),
+		Longitude:   cloneFloat64(base.longitude),
 		Locales:     map[string]identity.IPGeoLocale{},
 	}
 	if en.status == "success" {
@@ -332,7 +386,7 @@ func fetchIPAPIBatchLocale(ctx context.Context, client *http.Client, ips []strin
 	u := url.URL{Scheme: "http", Host: "ip-api.com", Path: "/batch"}
 	q := u.Query()
 	q.Set("lang", lang)
-	q.Set("fields", "status,message,query,country,countryCode,regionName,city,isp,as")
+	q.Set("fields", "status,message,query,country,countryCode,regionName,city,lat,lon,isp,as")
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
 	if err != nil {
@@ -365,7 +419,7 @@ func fetchIPAPILocale(ctx context.Context, client *http.Client, ip string, lang 
 	u := url.URL{Scheme: "http", Host: "ip-api.com", Path: "/json/" + ip}
 	q := u.Query()
 	q.Set("lang", lang)
-	q.Set("fields", "status,message,query,country,countryCode,regionName,city,isp,as")
+	q.Set("fields", "status,message,query,country,countryCode,regionName,city,lat,lon,isp,as")
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -425,21 +479,25 @@ type ipAPIResponse struct {
 	countryCode string
 	regionName  string
 	city        string
+	latitude    *float64
+	longitude   *float64
 	isp         string
 	asn         string
 }
 
 func (r *ipAPIResponse) UnmarshalJSON(raw []byte) error {
 	var data struct {
-		Status      string `json:"status"`
-		Message     string `json:"message"`
-		Query       string `json:"query"`
-		Country     string `json:"country"`
-		CountryCode string `json:"countryCode"`
-		RegionName  string `json:"regionName"`
-		City        string `json:"city"`
-		ISP         string `json:"isp"`
-		AS          string `json:"as"`
+		Status      string   `json:"status"`
+		Message     string   `json:"message"`
+		Query       string   `json:"query"`
+		Country     string   `json:"country"`
+		CountryCode string   `json:"countryCode"`
+		RegionName  string   `json:"regionName"`
+		City        string   `json:"city"`
+		Latitude    *float64 `json:"lat"`
+		Longitude   *float64 `json:"lon"`
+		ISP         string   `json:"isp"`
+		AS          string   `json:"as"`
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return err
@@ -451,6 +509,8 @@ func (r *ipAPIResponse) UnmarshalJSON(raw []byte) error {
 	r.countryCode = data.CountryCode
 	r.regionName = data.RegionName
 	r.city = data.City
+	r.latitude = data.Latitude
+	r.longitude = data.Longitude
 	r.isp = data.ISP
 	r.asn = data.AS
 	return nil
@@ -506,11 +566,21 @@ func cloneGeo(geo *identity.IPGeo) *identity.IPGeo {
 		return nil
 	}
 	out := *geo
+	out.Latitude = cloneFloat64(geo.Latitude)
+	out.Longitude = cloneFloat64(geo.Longitude)
 	out.Locales = map[string]identity.IPGeoLocale{}
 	for key, value := range geo.Locales {
 		out.Locales[key] = value
 	}
 	return &out
+}
+
+func cloneFloat64(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 func cloneIPGeoLookupResult(result ipGeoLookupResult) ipGeoLookupResult {

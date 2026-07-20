@@ -416,6 +416,62 @@ type IPGeoSource struct {
 	UpdatedAt           time.Time
 }
 
+type CDNAsset struct {
+	ID              string
+	Name            string
+	Filename        string
+	ContentType     string
+	StorageFilename string
+	SizeBytes       int64
+	SHA1            string
+	SHA256          string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type CDNNodeStatus struct {
+	NodeID               string
+	ObservedIP           string
+	Geo                  *identity.IPGeo
+	ManifestRevision     string
+	CachedAssets         int
+	CachedAssetIDs       []string
+	CachedBytes          int64
+	ActiveTransfers      int
+	ActiveDeliveryIDs    []string
+	EgressBytesPerSecond int64
+	CompletedTransfers   int64
+	FailedTransfers      int64
+	LastSyncAt           *time.Time
+	LastSyncError        string
+	Reachable            bool
+	ProbeLatencyMillis   int64
+	ProbeError           string
+	LastProbeAt          *time.Time
+	ReportedAt           time.Time
+	UpdatedAt            time.Time
+}
+
+type CDNDelivery struct {
+	ID             string
+	AssetID        string
+	NodeID         string
+	PassportID     string
+	ProfileID      string
+	ServerID       string
+	PlayerIP       string
+	PlayerGeo      *identity.IPGeo
+	Status         string
+	ClientStatus   string
+	BytesDelivered int64
+	LastError      string
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	StartedAt      *time.Time
+	CompletedAt    *time.Time
+	UpdatedAt      time.Time
+}
+
 type PlayerStore interface {
 	CreateOfflinePassportProfile(ctx context.Context, rawName string, protocolName string, passwordHash string, encryptedPassword string, keyFingerprint string) (identity.PassportProfile, error)
 	CreateOfflinePassport(ctx context.Context, rawName string, passwordHash string, encryptedPassword string, keyFingerprint string) (identity.Passport, error)
@@ -496,7 +552,23 @@ type PlayerStore interface {
 	GetIPGeoSource(ctx context.Context, id string) (IPGeoSource, error)
 	UpsertIPGeoSource(ctx context.Context, source IPGeoSource) (IPGeoSource, error)
 	DeleteIPGeoSource(ctx context.Context, id string) error
+	ListCDNAssets(ctx context.Context) []CDNAsset
+	GetCDNAsset(ctx context.Context, id string) (CDNAsset, error)
+	UpsertCDNAsset(ctx context.Context, asset CDNAsset) (CDNAsset, error)
+	DeleteCDNAsset(ctx context.Context, id string, reason string, now time.Time) (int, error)
+	GetCDNNodeStatus(ctx context.Context, nodeID string) (CDNNodeStatus, error)
+	UpsertCDNNodeStatus(ctx context.Context, status CDNNodeStatus) (CDNNodeStatus, error)
+	UpdateCDNNodeProbeStatus(ctx context.Context, nodeID string, reachable bool, latencyMillis int64, probeError string, probedAt time.Time) (CDNNodeStatus, error)
+	DeleteCDNNodeStatus(ctx context.Context, nodeID string) error
+	ListCDNDeliveries(ctx context.Context, nodeID string, limit int) []CDNDelivery
+	CountActiveCDNDeliveries(ctx context.Context, nodeID string, now time.Time, reservedAfter time.Time) int
+	GetCDNDelivery(ctx context.Context, id string) (CDNDelivery, error)
+	UpsertCDNDelivery(ctx context.Context, delivery CDNDelivery) (CDNDelivery, error)
+	ReserveCDNDelivery(ctx context.Context, delivery CDNDelivery, maxConcurrent int, reportedActive int, reservedAfter time.Time) (CDNDelivery, bool, error)
+	ExpireCDNDeliveries(ctx context.Context, now time.Time, reason string) int
+	DeleteCDNDeliveriesBefore(ctx context.Context, before time.Time) int
 	GetSystemSetting(ctx context.Context, key string) (map[string]any, error)
+	GetOrCreateSystemSetting(ctx context.Context, key string, value map[string]any) (map[string]any, error)
 	SetSystemSetting(ctx context.Context, key string, value map[string]any) error
 	ListProfilePresences(ctx context.Context, profileID string) []PlayerPresence
 	ListPassportPresences(ctx context.Context, passportID string) []PlayerPresence

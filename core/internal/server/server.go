@@ -64,6 +64,8 @@ type Server struct {
 	ipGeoActive    map[string]bool
 	passportLocks  keyedMutex
 	nodeEvents     *nodeEventHub
+	cdnSigningMu   sync.Mutex
+	resourcePackMu sync.Mutex
 }
 
 // keyedMutex serializes work per string key (e.g. passport id) so concurrent
@@ -337,6 +339,18 @@ func (s *Server) routes() {
 	s.coreMux.HandleFunc("PUT /api/admin/nodes/{id}", s.handleAdminUpdateNode)
 	s.coreMux.HandleFunc("POST /api/admin/nodes/{id}/rotate", s.handleAdminRotateNode)
 	s.coreMux.HandleFunc("DELETE /api/admin/nodes/{id}", s.handleAdminDeleteNode)
+	s.coreMux.HandleFunc("GET /api/admin/cdn/nodes", s.handleAdminListCDNNodes)
+	s.coreMux.HandleFunc("POST /api/admin/cdn/nodes", s.handleAdminCreateCDNNode)
+	s.coreMux.HandleFunc("GET /api/admin/cdn/nodes/{id}", s.requireCDNNodeRoute(s.handleAdminGetNode))
+	s.coreMux.HandleFunc("PUT /api/admin/cdn/nodes/{id}", s.requireCDNNodeRoute(s.handleAdminUpdateNode))
+	s.coreMux.HandleFunc("POST /api/admin/cdn/nodes/{id}/rotate", s.requireCDNNodeRoute(s.handleAdminRotateNode))
+	s.coreMux.HandleFunc("DELETE /api/admin/cdn/nodes/{id}", s.requireCDNNodeRoute(s.handleAdminDeleteNode))
+	s.coreMux.HandleFunc("GET /api/admin/cdn/nodes/{id}/deliveries", s.handleAdminCDNNodeDeliveries)
+	s.coreMux.HandleFunc("POST /api/admin/cdn/nodes/{id}/probe", s.handleAdminProbeCDNNode)
+	s.coreMux.HandleFunc("GET /api/admin/cdn/assets", s.handleAdminCDNAssets)
+	s.coreMux.HandleFunc("POST /api/admin/cdn/assets", s.handleAdminUploadCDNAsset)
+	s.coreMux.HandleFunc("PUT /api/admin/cdn/assets/{id}", s.handleAdminUpdateCDNAsset)
+	s.coreMux.HandleFunc("DELETE /api/admin/cdn/assets/{id}", s.handleAdminDeleteCDNAsset)
 	s.coreMux.HandleFunc("POST /api/admin/login-portals", s.handleAdminCreateLimboPortalNode)
 	s.coreMux.HandleFunc("GET /api/admin/login-portals", s.handleAdminListLimboPortalNodes)
 	s.coreMux.HandleFunc("GET /api/admin/login-portals/{id}", s.handleAdminGetNode)
@@ -371,6 +385,10 @@ func (s *Server) routes() {
 	s.coreMux.HandleFunc("PUT /api/admin/downstream-servers/{id}", s.handleAdminUpdateDownstreamServer)
 	s.coreMux.HandleFunc("POST /api/admin/downstream-servers/{id}/icon", s.handleAdminUploadDownstreamServerIcon)
 	s.coreMux.HandleFunc("DELETE /api/admin/downstream-servers/{id}/icon", s.handleAdminDeleteDownstreamServerIcon)
+	s.coreMux.HandleFunc("GET /api/admin/downstream-servers/{id}/resource-packs", s.handleAdminDownstreamResourcePacks)
+	s.coreMux.HandleFunc("PUT /api/admin/downstream-servers/{id}/resource-packs/{packID}", s.handleAdminUpsertDownstreamResourcePack)
+	s.coreMux.HandleFunc("POST /api/admin/downstream-servers/{id}/resource-packs/{packID}/file", s.handleAdminUploadDownstreamResourcePack)
+	s.coreMux.HandleFunc("DELETE /api/admin/downstream-servers/{id}/resource-packs/{packID}", s.handleAdminDeleteDownstreamResourcePack)
 	s.coreMux.HandleFunc("GET /api/admin/downstream-servers/{id}/player-messages", s.handleAdminDownstreamServerPlayerMessages)
 	s.coreMux.HandleFunc("PUT /api/admin/downstream-servers/{id}/player-messages", s.handleAdminUpdateDownstreamServerPlayerMessages)
 	s.coreMux.HandleFunc("GET /api/admin/downstream-servers/{id}/privileged-passports", s.handleAdminListDownstreamServerPrivilegedPassports)
@@ -461,6 +479,9 @@ func (s *Server) routes() {
 	s.coreMux.HandleFunc("POST /api/node/limbo/transfer-grants", s.handleNodeCreateTransferGrant)
 	s.coreMux.HandleFunc("POST /api/node/downstream/transfers", s.handleNodeCreateDownstreamTransfer)
 	s.coreMux.HandleFunc("POST /api/node/downstream/transfer-grants/consume", s.handleNodeConsumeTransferGrant)
+	s.coreMux.HandleFunc("GET /api/node/cdn/assets/{id}", s.handleNodeCDNAsset)
+	s.coreMux.HandleFunc("POST /api/node/cdn/deliveries/events", s.handleNodeCDNDeliveryEvent)
+	s.coreMux.HandleFunc("POST /api/node/downstream/resource-pack-status", s.handleNodeDownstreamResourcePackStatus)
 	s.coreMux.HandleFunc("POST /api/node/presences/end", s.handleNodeEndPresence)
 	s.coreMux.HandleFunc("POST /api/node/bans/profile", s.handleNodeCreateProfileBan)
 	s.coreMux.HandleFunc("POST /api/node/bans/passport", s.handleNodeCreatePassportBan)

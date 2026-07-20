@@ -18,6 +18,7 @@ import {
   DetailSummary,
   Dialog,
   EmptyState,
+  ErrorState,
   Field,
   Icon,
   Input,
@@ -25,6 +26,7 @@ import {
   MiniMessageEditorDialog,
   PageShell,
   SecretReveal,
+  Segmented,
   Select,
   SimpleTextList,
   StatusBadge,
@@ -46,15 +48,19 @@ import {
   createNode,
   deleteDownstreamServerIcon,
   deleteDownstreamServer,
+  deleteDownstreamServerResourcePack,
   deleteNode,
   fetchDownstreamServer,
   fetchDownstreamServerPrivilegedPassports,
+  fetchDownstreamServerResourcePacks,
   fetchLimboBlueprints,
   fetchNodes,
   fetchPassports,
   removeDownstreamServerPrivilegedPassport,
   updateDownstreamServer,
+  upsertDownstreamServerResourcePack,
   uploadDownstreamServerIcon,
+  uploadDownstreamServerResourcePack,
   type DownstreamServer,
   type DownstreamServerInput,
   type DownstreamServerPrivilegedPassport,
@@ -131,26 +137,37 @@ function NodeStatusBadge({ node }: { node: SafeVelocityNode }) {
 function normalizeResourcePacks(value: DownstreamResourcePack[] | undefined): DownstreamResourcePack[] {
   return (value ?? [])
     .map((pack, index) => cleanResourcePack({ ...pack, id: pack.id || `pack-${index}` }))
-    .filter((pack) => pack.url);
+    .filter((pack) => pack.source === "cdn" ? Boolean(pack.asset_id) : Boolean(pack.url));
 }
 
 function cleanResourcePack(pack: DownstreamResourcePack): DownstreamResourcePack {
+  const source = pack.source === "cdn" ? "cdn" : "external";
   return {
-    id: String(pack.id || pack.url || localID("pack")).trim(),
+    id: String(pack.id || pack.asset_id || pack.url || localID("pack")).trim(),
     name: String(pack.name || "").trim(),
-    url: String(pack.url || "").trim(),
-    hash: String(pack.hash || "").trim(),
+    url: source === "external" ? String(pack.url || "").trim() : "",
+    hash: source === "external" ? String(pack.hash || "").trim() : "",
     prompt: String(pack.prompt || "").trim(),
+    source,
+    asset_id: source === "cdn" ? String(pack.asset_id || "").trim() : "",
+    asset: pack.asset ?? null,
   };
 }
 
 function emptyResourcePack(): DownstreamResourcePack {
-  return { id: localID("pack"), name: "", url: "", hash: "", prompt: "" };
+  return { id: localID("pack"), name: "", url: "", hash: "", prompt: "", source: "external", asset_id: "" };
+}
+
+function formatFileSize(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+  return `${(value / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
 export function DownstreamServerDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
-  const { t } = useI18n();
+  const { t, tError } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const backTarget = useBackTarget("/nodes");
@@ -169,6 +186,7 @@ export function DownstreamServerDetailPage() {
   const [passportSearch, setPassportSearch] = useState("");
   const [selectedPassportID, setSelectedPassportID] = useState("");
   const [resourceDialog, setResourceDialog] = useState<{ index: number | null; pack: DownstreamResourcePack } | null>(null);
+  const [resourceFile, setResourceFile] = useState<File | null>(null);
   const [issuedToken, setIssuedToken] = useState<IssuedToken | null>(null);
   const [input, setInput] = useState<DownstreamServerInput | null>(null);
   const [matchDomains, setMatchDomains] = useState<string[]>([]);
@@ -202,6 +220,11 @@ export function DownstreamServerDetailPage() {
     enabled: allowOpen,
   });
   const blueprints = useQuery({ queryKey: ["admin.limboBlueprints", "select"], queryFn: () => fetchLimboBlueprints({ page: 1, page_size: 100 }) });
+  const resourcePacksQ = useQuery({
+    queryKey: ["admin.downstreamServer.resourcePacks", id],
+    queryFn: () => fetchDownstreamServerResourcePacks(id),
+    enabled: Boolean(id) && (tab === "resources" || Boolean(resourceDialog)),
+  });
   const nodesQ = useQuery({
     queryKey: ["admin.nodes", "downstream_velocity", "server-detail"],
     queryFn: () => fetchNodes("downstream_velocity", { page: 1, page_size: 100 }),
@@ -332,13 +355,53 @@ export function DownstreamServerDetailPage() {
     },
     onError: (err) => toast.danger(err instanceof ApiError ? err.message : t("common.unknown")),
   });
+  const saveResourceMut = useMutation({
+    mutationFn: ({ pack, file }: { pack: DownstreamResourcePack; file: File | null }) => {
+      const cleaned = cleanResourcePack(pack);
+      if (cleaned.source === "cdn" && file) {
+        return uploadDownstreamServerResourcePack(id, cleaned, file);
+      }
+      return upsertDownstreamServerResourcePack(id, cleaned);
+    },
+    onSuccess: (next) => {
+      setInput(toInput(next));
+      qc.setQueryData(["admin.downstreamServer.resourcePacks", id], next.routing_config.resource_packs ?? []);
+      setResourceDialog(null);
+      setResourceFile(null);
+      toast.push({ tone: "success", title: t("admin.servers.resources.saved") });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServer", id] });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServer.resourcePacks", id] });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServers"] });
+    },
+    onError: (err) => toast.danger(err instanceof ApiError ? tError(err.code) : t("common.unknown")),
+  });
+  const deleteResourceMut = useMutation({
+    mutationFn: async (rows: DownstreamResourcePack[]) => {
+      let next: DownstreamServer | null = null;
+      for (const row of rows) {
+        next = await deleteDownstreamServerResourcePack(id, String(row.id || ""));
+      }
+      return next;
+    },
+    onSuccess: (next) => {
+      if (next) {
+        setInput(toInput(next));
+        qc.setQueryData(["admin.downstreamServer.resourcePacks", id], next.routing_config.resource_packs ?? []);
+      }
+      toast.push({ tone: "success", title: t("admin.servers.resources.deleted") });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServer", id] });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServer.resourcePacks", id] });
+      void qc.invalidateQueries({ queryKey: ["admin.downstreamServers"] });
+    },
+    onError: (err) => toast.danger(err instanceof ApiError ? tError(err.code) : t("common.unknown")),
+  });
 
   if (!server || !input) {
     return <PageShell><BackLink onClick={() => navigate(backTarget)}>{t("admin.servers.heading")}</BackLink><Card title={q.isLoading ? t("common.loading") : t("common.unknown")}><span /></Card></PageShell>;
   }
   const cfg = input.routing_config;
   const serverIcon = String(cfg.server_icon || server.target.server_icon || "").trim();
-  const resourcePacks = normalizeResourcePacks(cfg.resource_packs);
+  const resourcePacks = normalizeResourcePacks(resourcePacksQ.data ?? cfg.resource_packs);
   const allowedIDs = new Set((allowedQ.data?.rows ?? []).map((row) => row.passport_id || row.id));
   const passportOptions = [
     { value: "", label: t("admin.servers.privileged.selectPlaceholder") },
@@ -408,27 +471,26 @@ export function DownstreamServerDetailPage() {
     },
   ];
   const resourcePackColumns: ListColumn<DownstreamResourcePack>[] = [
-    { key: "name", header: t("admin.servers.resources.col.name"), mandatory: true, sortable: true, sortValue: (pack) => pack.name || pack.url, render: (pack) => <strong>{pack.name || pack.url}</strong> },
-    { key: "url", header: "URL", mandatory: true, minWidth: "300px", render: (pack) => <span className="mono muted-cell">{pack.url}</span> },
+    { key: "name", header: t("admin.servers.resources.col.name"), mandatory: true, sortable: true, sortValue: (pack) => pack.name || pack.url || pack.asset?.filename || pack.asset_id, render: (pack) => <strong>{pack.name || pack.url || pack.asset?.filename || pack.asset_id}</strong> },
+    { key: "source", header: t("admin.servers.resources.col.source"), minWidth: "120px", render: (pack) => <Badge tone={pack.source === "cdn" ? "success" : "neutral"}>{t(`admin.servers.resources.source.${pack.source === "cdn" ? "cdn" : "external"}`)}</Badge> },
+    {
+      key: "url",
+      header: t("admin.servers.resources.col.location"),
+      mandatory: true,
+      minWidth: "300px",
+      render: (pack) => pack.source === "cdn" ? (
+        <span className="resource-pack-file-summary">
+          <span className="resource-pack-file-summary__name mono">{pack.asset?.filename || pack.asset_id || "—"}</span>
+          {pack.asset ? <span className="resource-pack-file-summary__meta">{formatFileSize(pack.asset.size_bytes)} · SHA-1 {pack.asset.sha1.slice(0, 12)}…</span> : null}
+        </span>
+      ) : <span className="mono muted-cell">{pack.url}</span>,
+    },
     { key: "hash", header: "SHA-1", minWidth: "260px", defaultVisible: false, render: (pack) => <span className="mono">{pack.hash || "—"}</span> },
     { key: "prompt", header: t("admin.servers.resources.col.prompt"), minWidth: "220px", defaultVisible: false, render: (pack) => <span>{pack.prompt || "—"}</span> },
     { key: "actions", header: "", mandatory: true, width: "44px", minWidth: "44px", align: "right", sticky: "right", render: () => <Icon name="chevronRight" size={16} /> },
   ];
   function setConfig(next: Partial<DownstreamServerInput["routing_config"]>) {
     setInput((current) => current ? { ...current, routing_config: { ...current.routing_config, ...next } } : current);
-  }
-  function upsertResourcePack(index: number | null, pack: DownstreamResourcePack) {
-    const cleaned = cleanResourcePack(pack);
-    if (!cleaned.url) return;
-    const next = [...resourcePacks];
-    if (index === null) next.push(cleaned);
-    else next[index] = cleaned;
-    setConfig({ resource_packs: next });
-    setResourceDialog(null);
-  }
-  function removeResourcePacks(rows: DownstreamResourcePack[]) {
-    const removeIDs = new Set(rows.map((row) => row.id));
-    setConfig({ resource_packs: resourcePacks.filter((pack) => !removeIDs.has(pack.id)) });
   }
 
   return (
@@ -664,10 +726,12 @@ export function DownstreamServerDetailPage() {
                 </div>
                 <p className="card-foot-note" style={{ marginTop: 12 }}>{t("admin.servers.resources.transferNote")}</p>
               </Card>
+              {resourcePacksQ.error ? <ErrorState error={resourcePacksQ.error} onRetry={() => resourcePacksQ.refetch()} /> : null}
               <Card noBody className="table-card">
                 <AdvancedList
                   title={t("admin.servers.resources.heading")}
                   description={t("admin.servers.resources.desc")}
+                  loading={resourcePacksQ.isLoading}
                   columns={resourcePackColumns}
                   rowKey={(pack) => pack.id || pack.url}
                   mode="client"
@@ -675,11 +739,14 @@ export function DownstreamServerDetailPage() {
                   state={resourceList.state}
                   onStateChange={resourceList.setState}
                   pageSizeOptions={[5, 10, 25]}
-                  onRowClick={(pack) => setResourceDialog({ index: resourcePacks.findIndex((item) => item.id === pack.id), pack })}
+                  onRowClick={(pack) => {
+                    setResourceFile(null);
+                    setResourceDialog({ index: resourcePacks.findIndex((item) => item.id === pack.id), pack });
+                  }}
                   selectable
-                  primaryActions={<Button size="sm" variant="primary" icon="plus" onClick={() => setResourceDialog({ index: null, pack: emptyResourcePack() })}>{t("admin.servers.resources.add")}</Button>}
+                  primaryActions={<Button size="sm" variant="primary" icon="plus" onClick={() => { setResourceFile(null); setResourceDialog({ index: null, pack: emptyResourcePack() }); }}>{t("admin.servers.resources.add")}</Button>}
                   selectionActions={(rows) => (
-                    <Button size="sm" variant="danger-soft" icon="trash" onClick={() => removeResourcePacks(rows)}>
+                    <Button size="sm" variant="danger-soft" icon="trash" loading={deleteResourceMut.isPending} onClick={() => deleteResourceMut.mutate(rows)}>
                       {t("common.delete")}
                     </Button>
                   )}
@@ -750,17 +817,22 @@ export function DownstreamServerDetailPage() {
       />
       <Dialog
         open={!!resourceDialog}
-        onClose={() => setResourceDialog(null)}
+        onClose={() => {
+          if (saveResourceMut.isPending) return;
+          setResourceDialog(null);
+          setResourceFile(null);
+        }}
         icon="download"
         iconTone="primary"
         title={resourceDialog?.index === null ? t("admin.servers.resources.add") : t("admin.servers.resources.edit")}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setResourceDialog(null)}>{t("common.cancel")}</Button>
+            <Button variant="ghost" disabled={saveResourceMut.isPending} onClick={() => { setResourceDialog(null); setResourceFile(null); }}>{t("common.cancel")}</Button>
             <Button
               variant="primary"
-              disabled={!resourceDialog?.pack.url.trim()}
-              onClick={() => resourceDialog && upsertResourcePack(resourceDialog.index, resourceDialog.pack)}
+              loading={saveResourceMut.isPending}
+              disabled={!resourceDialog || (resourceDialog.pack.source === "cdn" ? !(resourceFile || resourceDialog.pack.asset_id?.trim()) : !resourceDialog.pack.url.trim())}
+              onClick={() => resourceDialog && saveResourceMut.mutate({ pack: resourceDialog.pack, file: resourceFile })}
             >
               {t("common.save")}
             </Button>
@@ -770,15 +842,53 @@ export function DownstreamServerDetailPage() {
       >
         {resourceDialog ? (
           <div className="form-grid">
+            <Field label={t("admin.servers.resources.col.source")}>
+              <Segmented
+                value={resourceDialog.pack.source === "cdn" ? "cdn" : "external"}
+                onChange={(source) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, source } })}
+                options={[
+                  { value: "external", label: t("admin.servers.resources.source.external"), icon: "link" },
+                  { value: "cdn", label: t("admin.servers.resources.source.cdn"), icon: "globe" },
+                ]}
+              />
+            </Field>
             <Field label={t("admin.servers.resources.col.name")}>
               <Input value={resourceDialog.pack.name || ""} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, name: e.target.value } })} />
             </Field>
-            <Field label="URL">
-              <Input value={resourceDialog.pack.url} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, url: e.target.value } })} placeholder="https://example.com/pack.zip" />
-            </Field>
-            <Field label="SHA-1">
-              <Input value={resourceDialog.pack.hash || ""} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, hash: e.target.value } })} mono />
-            </Field>
+            {resourceDialog.pack.source === "cdn" ? (
+              <>
+                {resourceDialog.pack.asset ? (
+                  <Field label={t("admin.servers.resources.cdn.currentFile")}>
+                    <div className="resource-pack-file-summary">
+                      <strong className="resource-pack-file-summary__name">{resourceDialog.pack.asset.filename}</strong>
+                      <span className="resource-pack-file-summary__meta">{formatFileSize(resourceDialog.pack.asset.size_bytes)} · SHA-1 <code className="mono">{resourceDialog.pack.asset.sha1}</code></span>
+                    </div>
+                  </Field>
+                ) : null}
+                <Field
+                  label={t(resourceDialog.pack.asset_id ? "admin.servers.resources.cdn.replaceFile" : "admin.servers.resources.cdn.file")}
+                  hint={t("admin.servers.resources.cdn.asset.hint")}
+                >
+                  <input
+                    key={`${resourceDialog.pack.id}-${resourceDialog.index ?? "new"}`}
+                    className="input"
+                    type="file"
+                    accept=".zip,application/zip"
+                    onChange={(event) => setResourceFile(event.target.files?.[0] ?? null)}
+                  />
+                  {resourceFile ? <span className="field__hint">{t("admin.servers.resources.cdn.selectedFile")}: {resourceFile.name} · {formatFileSize(resourceFile.size)}</span> : null}
+                </Field>
+              </>
+            ) : (
+              <>
+                <Field label="URL">
+                  <Input value={resourceDialog.pack.url} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, url: e.target.value } })} placeholder="https://example.com/pack.zip" />
+                </Field>
+                <Field label="SHA-1">
+                  <Input value={resourceDialog.pack.hash || ""} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, hash: e.target.value } })} mono />
+                </Field>
+              </>
+            )}
             <Field label={t("admin.servers.resources.col.prompt")}>
               <Input value={resourceDialog.pack.prompt || ""} onChange={(e) => setResourceDialog({ ...resourceDialog, pack: { ...resourceDialog.pack, prompt: e.target.value } })} />
             </Field>

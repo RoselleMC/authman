@@ -2092,10 +2092,6 @@ func (s *Server) handleAdminUpdateDownstreamServer(w http.ResponseWriter, r *htt
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if _, err := s.store.GetDownstreamServer(r.Context(), id); err != nil {
-		api.WriteError(w, api.NewError(http.StatusNotFound, "server.not_found", "server not found"))
-		return
-	}
 	var req downstreamServerRequest
 	if err := api.DecodeJSON(r, &req); err != nil {
 		api.WriteError(w, err)
@@ -2107,10 +2103,20 @@ func (s *Server) handleAdminUpdateDownstreamServer(w http.ResponseWriter, r *htt
 		api.WriteError(w, apiErr)
 		return
 	}
-	server, err := s.store.UpsertDownstreamServer(r.Context(), server)
+	s.resourcePackMu.Lock()
+	defer s.resourcePackMu.Unlock()
+	previous, err := s.store.GetDownstreamServer(r.Context(), id)
+	if err != nil {
+		api.WriteError(w, api.NewError(http.StatusNotFound, "server.not_found", "server not found"))
+		return
+	}
+	server, err = s.store.UpsertDownstreamServer(r.Context(), server)
 	if err != nil {
 		api.WriteError(w, api.NewError(http.StatusBadRequest, "server.save_failed", err.Error()))
 		return
+	}
+	for _, assetID := range cdnAssetIDsFromServer(previous) {
+		s.deleteCDNAssetIfUnreferencedLocked(r.Context(), assetID, "resource-pack reference removed")
 	}
 	s.audit(r, audit.ActorAdmin, session.SubjectID, audit.TargetDownstreamServer, server.ID, "server.upsert", map[string]any{"slug": server.Slug})
 	s.pushAllNodeSync(r.Context(), "server.upsert")
@@ -2296,9 +2302,19 @@ func (s *Server) handleAdminDeleteDownstreamServer(w http.ResponseWriter, r *htt
 		api.WriteError(w, api.NewError(http.StatusBadRequest, "server.id_required", "server id is required"))
 		return
 	}
+	s.resourcePackMu.Lock()
+	defer s.resourcePackMu.Unlock()
+	server, err := s.store.GetDownstreamServer(r.Context(), id)
+	if err != nil {
+		api.WriteError(w, api.NewError(http.StatusNotFound, "server.not_found", "server not found"))
+		return
+	}
 	if err := s.store.DeleteDownstreamServer(r.Context(), id); err != nil {
 		api.WriteError(w, api.NewError(http.StatusNotFound, "server.not_found", "server not found"))
 		return
+	}
+	for _, assetID := range cdnAssetIDsFromServer(server) {
+		s.deleteCDNAssetIfUnreferencedLocked(r.Context(), assetID, "downstream server deleted")
 	}
 	settings := s.portalSettings(r.Context())
 	if strings.EqualFold(settings.FallbackServerID, id) {

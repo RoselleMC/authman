@@ -51,6 +51,8 @@ class DownstreamAuthListener(
     private val validating: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
     private val presences: MutableMap<UUID, String> = ConcurrentHashMap()
     private val resourcePackTargets: MutableMap<UUID, DownstreamTarget> = ConcurrentHashMap()
+    private val resourcePackDeliveries: MutableMap<UUID, MutableMap<UUID, String>> = ConcurrentHashMap()
+    private val resourcePacksSent: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
     private val privilegedPlayers: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
 
     fun exportState(): ByteArray {
@@ -59,6 +61,10 @@ class DownstreamAuthListener(
             allowed = allowed.filter { it in activeIDs }.map(UUID::toString),
             presences = presences.filterKeys { it in activeIDs }.mapKeys { it.key.toString() },
             resourcePackTargets = resourcePackTargets.filterKeys { it in activeIDs }.mapKeys { it.key.toString() },
+            resourcePackDeliveries = resourcePackDeliveries.filterKeys { it in activeIDs }.mapKeys { it.key.toString() }.mapValues { entry ->
+                entry.value.mapKeys { it.key.toString() }
+            },
+            resourcePacksSent = resourcePacksSent.filter { it in activeIDs }.map(UUID::toString),
             privileged = privilegedPlayers.filter { it in activeIDs }.map(UUID::toString),
         )
         return gson.toJson(state).toByteArray(StandardCharsets.UTF_8)
@@ -79,6 +85,17 @@ class DownstreamAuthListener(
         for ((id, target) in state.resourcePackTargets) {
             parseUUID(id)?.takeIf { it in activeIDs }?.let { resourcePackTargets[it] = target }
         }
+        for ((playerID, deliveries) in state.resourcePackDeliveries) {
+            val playerUUID = parseUUID(playerID)?.takeIf { it in activeIDs } ?: continue
+            val restored = ConcurrentHashMap<UUID, String>()
+            for ((packID, deliveryID) in deliveries) {
+                parseUUID(packID)?.takeIf { deliveryID.isNotBlank() }?.let { restored[it] = deliveryID }
+            }
+            if (restored.isNotEmpty()) {
+                resourcePackDeliveries[playerUUID] = restored
+            }
+        }
+        state.resourcePacksSent.mapNotNull(::parseUUID).filterTo(resourcePacksSent) { it in activeIDs }
         state.privileged.mapNotNull(::parseUUID).filterTo(privilegedPlayers) { it in activeIDs }
     }
 
@@ -320,6 +337,8 @@ class DownstreamAuthListener(
         allowed.remove(event.player.uniqueId)
         validating.remove(event.player.uniqueId)
         resourcePackTargets.remove(event.player.uniqueId)
+        resourcePackDeliveries.remove(event.player.uniqueId)
+        resourcePacksSent.remove(event.player.uniqueId)
         privilegedPlayers.remove(event.player.uniqueId)
         val presenceId = presences.remove(event.player.uniqueId)
         if (!presenceId.isNullOrBlank()) {
@@ -346,6 +365,25 @@ class DownstreamAuthListener(
 
     @Subscribe
     fun onResourcePackStatus(event: PlayerResourcePackStatusEvent) {
+        val deliveryId = resourcePackDeliveries[event.player.uniqueId]?.get(event.packId)
+        if (!deliveryId.isNullOrBlank()) {
+            val status = if (event.status == PlayerResourcePackStatusEvent.Status.SUCCESSFUL) {
+                "successfully_loaded"
+            } else {
+                event.status.name.lowercase(Locale.ROOT)
+            }
+            plugin.schedule(Runnable {
+                try {
+                    client.reportResourcePackStatus(deliveryId, event.packId.toString(), status)
+                } catch (ex: Exception) {
+                    plugin.lockIfCoreRejected(ex)
+                    logger.warn("Failed to report Authman resource-pack status {} for {}", status, event.player.username, ex)
+                }
+            })
+            if (isTerminalResourcePackStatus(event.status)) {
+                resourcePackDeliveries[event.player.uniqueId]?.remove(event.packId)
+            }
+        }
         if (!privilegedPlayers.contains(event.player.uniqueId)) {
             return
         }
@@ -434,6 +472,9 @@ class DownstreamAuthListener(
         if (!player.isActive || !allowed.contains(player.uniqueId)) {
             return
         }
+        if (!resourcePacksSent.add(player.uniqueId)) {
+            return
+        }
         for (pack in target.resourcePacks) {
             sendResourcePack(player, pack, target.resourcePackRequired)
         }
@@ -445,8 +486,9 @@ class DownstreamAuthListener(
             return
         }
         try {
+            val packId = stableResourcePackId(pack)
             val builder = server.createResourcePackBuilder(url)
-                .setId(stableResourcePackId(pack))
+                .setId(packId)
                 .setShouldForce(required && !privilegedPlayers.contains(player.uniqueId))
             val hash = parseSha1(pack.hash)
             if (hash != null) {
@@ -456,7 +498,15 @@ class DownstreamAuthListener(
             if (prompt.isNotEmpty()) {
                 builder.setPrompt(Component.text(prompt))
             }
-            player.sendResourcePackOffer(builder.build())
+            if (pack.deliveryId.isNotBlank()) {
+                resourcePackDeliveries.computeIfAbsent(player.uniqueId) { ConcurrentHashMap() }[packId] = pack.deliveryId
+            }
+            try {
+                player.sendResourcePackOffer(builder.build())
+            } catch (ex: Exception) {
+                resourcePackDeliveries[player.uniqueId]?.remove(packId)
+                throw ex
+            }
             logger.info("Sent Authman resource pack {} to {}", pack.id, player.username)
         } catch (ex: Exception) {
             logger.warn("Failed to send Authman resource pack {} to {}", pack.id, player.username, ex)
@@ -470,6 +520,14 @@ class DownstreamAuthListener(
             UUID.nameUUIDFromBytes("authman:resource-pack:${pack.id}:${pack.url}".toByteArray(StandardCharsets.UTF_8))
         }
     }
+
+    private fun isTerminalResourcePackStatus(status: PlayerResourcePackStatusEvent.Status): Boolean =
+        status == PlayerResourcePackStatusEvent.Status.DECLINED ||
+            status == PlayerResourcePackStatusEvent.Status.SUCCESSFUL ||
+            status == PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD ||
+            status == PlayerResourcePackStatusEvent.Status.INVALID_URL ||
+            status == PlayerResourcePackStatusEvent.Status.FAILED_RELOAD ||
+            status == PlayerResourcePackStatusEvent.Status.DISCARDED
 
     private fun parseSha1(value: String): ByteArray? {
         val clean = value.trim().lowercase(Locale.ROOT)
@@ -614,6 +672,8 @@ class DownstreamAuthListener(
         val allowed: List<String> = emptyList(),
         val presences: Map<String, String> = emptyMap(),
         val resourcePackTargets: Map<String, DownstreamTarget> = emptyMap(),
+        val resourcePackDeliveries: Map<String, Map<String, String>> = emptyMap(),
+        val resourcePacksSent: List<String> = emptyList(),
         val privileged: List<String> = emptyList(),
     )
 }

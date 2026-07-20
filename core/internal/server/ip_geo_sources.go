@@ -394,7 +394,7 @@ func (s *Server) handleAdminIPGeoLookup(w http.ResponseWriter, r *http.Request) 
 	var result ipGeoLookupResult
 	if req.Refresh {
 		result = s.ipGeo.refreshDetailed(r.Context(), ip)
-		if result.Geo == nil {
+		if result.Geo == nil || !ipGeoHasLocation(result.Geo) {
 			api.WriteError(w, api.NewError(http.StatusBadGateway, "ip_geo.refresh_failed", "failed to refresh IP geolocation"))
 			return
 		}

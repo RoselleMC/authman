@@ -1,0 +1,22 @@
+services:
+  cdn:
+    build:
+      context: .
+      dockerfile: cdn/Dockerfile
+    restart: unless-stopped
+    environment:
+      AUTHMAN_CORE_URL: "${AUTHMAN_CORE_URL:?set AUTHMAN_CORE_URL}"
+      AUTHMAN_NODE_TOKEN: "${AUTHMAN_NODE_TOKEN:?set AUTHMAN_NODE_TOKEN}"
+    ports:
+      - "8080:8080"
+    volumes:
+      - cdn-data:/var/lib/authman-cdn
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  cdn-data:

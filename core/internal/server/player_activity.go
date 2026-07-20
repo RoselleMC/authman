@@ -20,6 +20,7 @@ const presenceReconcileBatchLimit = 500
 func (s *Server) StartBackground(ctx context.Context) {
 	s.startPresenceReconcileLoop(ctx)
 	s.startIPGeoUpdateLoop(ctx)
+	s.startCDNMaintenanceLoop(ctx)
 }
 
 func (s *Server) startPresenceReconcileLoop(ctx context.Context) {

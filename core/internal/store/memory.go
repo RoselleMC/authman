@@ -35,6 +35,9 @@ type Memory struct {
 	auditEvents             []audit.Event
 	mojangRoutes            map[string]mojang.Route
 	ipGeoSources            map[string]IPGeoSource
+	cdnAssets               map[string]CDNAsset
+	cdnNodeStatuses         map[string]CDNNodeStatus
+	cdnDeliveries           map[string]CDNDelivery
 	systemSettings          map[string]map[string]any
 	presencesByID           map[string]PlayerPresence
 	bansByID                map[string]PlayerBan
@@ -78,6 +81,9 @@ func NewMemory() *Memory {
 		portalLinksByToken:      make(map[string]auth.PortalLink),
 		mojangRoutes:            make(map[string]mojang.Route),
 		ipGeoSources:            make(map[string]IPGeoSource),
+		cdnAssets:               make(map[string]CDNAsset),
+		cdnNodeStatuses:         make(map[string]CDNNodeStatus),
+		cdnDeliveries:           make(map[string]CDNDelivery),
 		systemSettings:          make(map[string]map[string]any),
 		presencesByID:           make(map[string]PlayerPresence),
 		bansByID:                make(map[string]PlayerBan),
@@ -1057,6 +1063,7 @@ func (m *Memory) FactoryResetPlayerData(ctx context.Context) error {
 	m.premiumTextures = make(map[string][]identity.ProfileProperty)
 	m.passportSkins = make(map[string]PassportSkin)
 	m.transferGrants = make(map[string]auth.TransferGrant)
+	m.cdnDeliveries = make(map[string]CDNDelivery)
 	m.extensionData = make(map[string]ExtensionPlayerData)
 	return nil
 }
@@ -1080,10 +1087,20 @@ func cloneIPGeo(geo *identity.IPGeo) *identity.IPGeo {
 		return nil
 	}
 	out := *geo
+	out.Latitude = cloneFloat64Pointer(geo.Latitude)
+	out.Longitude = cloneFloat64Pointer(geo.Longitude)
 	out.Locales = map[string]identity.IPGeoLocale{}
 	for key, value := range geo.Locales {
 		out.Locales[key] = value
 	}
+	return &out
+}
+
+func cloneFloat64Pointer(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	out := *value
 	return &out
 }
 
@@ -1872,6 +1889,285 @@ func cloneIPGeoSource(source IPGeoSource) IPGeoSource {
 	return source
 }
 
+func (m *Memory) ListCDNAssets(ctx context.Context) []CDNAsset {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]CDNAsset, 0, len(m.cdnAssets))
+	for _, asset := range m.cdnAssets {
+		out = append(out, asset)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+func (m *Memory) GetCDNAsset(ctx context.Context, id string) (CDNAsset, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	asset, ok := m.cdnAssets[strings.TrimSpace(id)]
+	if !ok {
+		return CDNAsset{}, fmt.Errorf("CDN asset not found: %w", ErrNotFound)
+	}
+	return asset, nil
+}
+
+func (m *Memory) UpsertCDNAsset(ctx context.Context, asset CDNAsset) (CDNAsset, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	asset.ID = strings.TrimSpace(asset.ID)
+	if asset.ID == "" {
+		return CDNAsset{}, fmt.Errorf("CDN asset id is required")
+	}
+	now := time.Now().UTC()
+	if existing, ok := m.cdnAssets[asset.ID]; ok {
+		asset.CreatedAt = existing.CreatedAt
+	} else if asset.CreatedAt.IsZero() {
+		asset.CreatedAt = now
+	}
+	asset.UpdatedAt = now
+	m.cdnAssets[asset.ID] = asset
+	return asset, nil
+}
+
+func (m *Memory) DeleteCDNAsset(ctx context.Context, id string, reason string, now time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id = strings.TrimSpace(id)
+	if _, ok := m.cdnAssets[id]; !ok {
+		return 0, fmt.Errorf("CDN asset not found: %w", ErrNotFound)
+	}
+	now = now.UTC()
+	cancelled := 0
+	for deliveryID, delivery := range m.cdnDeliveries {
+		if delivery.AssetID != id || (delivery.Status != "reserved" && delivery.Status != "started") {
+			continue
+		}
+		delivery.Status = "cancelled"
+		delivery.LastError = reason
+		delivery.CompletedAt = &now
+		delivery.UpdatedAt = now
+		m.cdnDeliveries[deliveryID] = cloneCDNDelivery(delivery)
+		cancelled++
+	}
+	delete(m.cdnAssets, id)
+	return cancelled, nil
+}
+
+func (m *Memory) GetCDNNodeStatus(ctx context.Context, nodeID string) (CDNNodeStatus, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	status, ok := m.cdnNodeStatuses[strings.TrimSpace(nodeID)]
+	if !ok {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	return cloneCDNNodeStatus(status), nil
+}
+
+func (m *Memory) UpsertCDNNodeStatus(ctx context.Context, status CDNNodeStatus) (CDNNodeStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	status.NodeID = strings.TrimSpace(status.NodeID)
+	if status.NodeID == "" {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node id is required")
+	}
+	now := time.Now().UTC()
+	if status.ReportedAt.IsZero() {
+		status.ReportedAt = now
+	}
+	status.UpdatedAt = now
+	status = cloneCDNNodeStatus(status)
+	m.cdnNodeStatuses[status.NodeID] = status
+	return cloneCDNNodeStatus(status), nil
+}
+
+func (m *Memory) UpdateCDNNodeProbeStatus(ctx context.Context, nodeID string, reachable bool, latencyMillis int64, probeError string, probedAt time.Time) (CDNNodeStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nodeID = strings.TrimSpace(nodeID)
+	status, ok := m.cdnNodeStatuses[nodeID]
+	if !ok {
+		return CDNNodeStatus{}, fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	status.Reachable = reachable
+	status.ProbeLatencyMillis = maxInt64(latencyMillis, 0)
+	status.ProbeError = probeError
+	probedAt = probedAt.UTC()
+	status.LastProbeAt = &probedAt
+	status.UpdatedAt = time.Now().UTC()
+	status = cloneCDNNodeStatus(status)
+	m.cdnNodeStatuses[nodeID] = status
+	return cloneCDNNodeStatus(status), nil
+}
+
+func (m *Memory) DeleteCDNNodeStatus(ctx context.Context, nodeID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nodeID = strings.TrimSpace(nodeID)
+	if _, ok := m.cdnNodeStatuses[nodeID]; !ok {
+		return fmt.Errorf("CDN node status not found: %w", ErrNotFound)
+	}
+	delete(m.cdnNodeStatuses, nodeID)
+	return nil
+}
+
+func (m *Memory) ListCDNDeliveries(ctx context.Context, nodeID string, limit int) []CDNDelivery {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	nodeID = strings.TrimSpace(nodeID)
+	out := make([]CDNDelivery, 0, len(m.cdnDeliveries))
+	for _, delivery := range m.cdnDeliveries {
+		if nodeID != "" && delivery.NodeID != nodeID {
+			continue
+		}
+		out = append(out, cloneCDNDelivery(delivery))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func (m *Memory) CountActiveCDNDeliveries(ctx context.Context, nodeID string, now time.Time, reservedAfter time.Time) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return countActiveCDNDeliveries(m.cdnDeliveries, strings.TrimSpace(nodeID), now.UTC(), reservedAfter.UTC())
+}
+
+func (m *Memory) GetCDNDelivery(ctx context.Context, id string) (CDNDelivery, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	delivery, ok := m.cdnDeliveries[strings.TrimSpace(id)]
+	if !ok {
+		return CDNDelivery{}, fmt.Errorf("CDN delivery not found: %w", ErrNotFound)
+	}
+	return cloneCDNDelivery(delivery), nil
+}
+
+func (m *Memory) UpsertCDNDelivery(ctx context.Context, delivery CDNDelivery) (CDNDelivery, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delivery.ID = strings.TrimSpace(delivery.ID)
+	if delivery.ID == "" {
+		return CDNDelivery{}, fmt.Errorf("CDN delivery id is required")
+	}
+	now := time.Now().UTC()
+	if existing, ok := m.cdnDeliveries[delivery.ID]; ok {
+		delivery.CreatedAt = existing.CreatedAt
+	} else if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = now
+	}
+	delivery.UpdatedAt = now
+	delivery = cloneCDNDelivery(delivery)
+	m.cdnDeliveries[delivery.ID] = delivery
+	return cloneCDNDelivery(delivery), nil
+}
+
+func (m *Memory) ReserveCDNDelivery(ctx context.Context, delivery CDNDelivery, maxConcurrent int, reportedActive int, reservedAfter time.Time) (CDNDelivery, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delivery.ID = strings.TrimSpace(delivery.ID)
+	delivery.NodeID = strings.TrimSpace(delivery.NodeID)
+	if delivery.ID == "" || delivery.NodeID == "" {
+		return CDNDelivery{}, false, fmt.Errorf("CDN delivery id and node id are required")
+	}
+	now := time.Now().UTC()
+	if maxConcurrent > 0 {
+		assigned := countActiveCDNDeliveries(m.cdnDeliveries, delivery.NodeID, now, reservedAfter.UTC())
+		if maxInt(assigned, reportedActive) >= maxConcurrent {
+			return CDNDelivery{}, false, nil
+		}
+	}
+	if _, exists := m.cdnDeliveries[delivery.ID]; exists {
+		return CDNDelivery{}, false, fmt.Errorf("CDN delivery already exists")
+	}
+	if delivery.CreatedAt.IsZero() {
+		delivery.CreatedAt = now
+	}
+	if delivery.ExpiresAt.IsZero() {
+		delivery.ExpiresAt = delivery.CreatedAt.Add(15 * time.Minute)
+	}
+	delivery.UpdatedAt = now
+	delivery = cloneCDNDelivery(delivery)
+	m.cdnDeliveries[delivery.ID] = delivery
+	return cloneCDNDelivery(delivery), true, nil
+}
+
+func (m *Memory) ExpireCDNDeliveries(ctx context.Context, now time.Time, reason string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now = now.UTC()
+	expired := 0
+	for id, delivery := range m.cdnDeliveries {
+		if delivery.ExpiresAt.After(now) || (delivery.Status != "reserved" && delivery.Status != "started") {
+			continue
+		}
+		delivery.Status = "expired"
+		delivery.LastError = reason
+		delivery.CompletedAt = &now
+		delivery.UpdatedAt = now
+		m.cdnDeliveries[id] = cloneCDNDelivery(delivery)
+		expired++
+	}
+	return expired
+}
+
+func countActiveCDNDeliveries(deliveries map[string]CDNDelivery, nodeID string, now time.Time, reservedAfter time.Time) int {
+	count := 0
+	for _, delivery := range deliveries {
+		if delivery.NodeID != nodeID || !delivery.ExpiresAt.After(now) {
+			continue
+		}
+		if delivery.Status == "started" || (delivery.Status == "reserved" && delivery.CreatedAt.After(reservedAfter)) {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *Memory) DeleteCDNDeliveriesBefore(ctx context.Context, before time.Time) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, delivery := range m.cdnDeliveries {
+		if delivery.CreatedAt.Before(before.UTC()) {
+			delete(m.cdnDeliveries, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+func cloneCDNNodeStatus(status CDNNodeStatus) CDNNodeStatus {
+	status.Geo = cloneIPGeo(status.Geo)
+	status.CachedAssetIDs = append([]string(nil), status.CachedAssetIDs...)
+	status.ActiveDeliveryIDs = append([]string(nil), status.ActiveDeliveryIDs...)
+	status.LastSyncAt = cloneTimePointer(status.LastSyncAt)
+	status.LastProbeAt = cloneTimePointer(status.LastProbeAt)
+	return status
+}
+
+func cloneCDNDelivery(delivery CDNDelivery) CDNDelivery {
+	delivery.PlayerGeo = cloneIPGeo(delivery.PlayerGeo)
+	delivery.StartedAt = cloneTimePointer(delivery.StartedAt)
+	delivery.CompletedAt = cloneTimePointer(delivery.CompletedAt)
+	return delivery
+}
+
+func cloneTimePointer(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	out := value.UTC()
+	return &out
+}
+
 func (m *Memory) ListProfilePresences(ctx context.Context, profileID string) []PlayerPresence {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -2156,6 +2452,20 @@ func (m *Memory) GetSystemSetting(ctx context.Context, key string) (map[string]a
 	if !ok {
 		return nil, fmt.Errorf("system setting not found: %w", ErrNotFound)
 	}
+	return cloneMap(value), nil
+}
+
+func (m *Memory) GetOrCreateSystemSetting(ctx context.Context, key string, value map[string]any) (map[string]any, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, fmt.Errorf("system setting key is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.systemSettings[key]; ok {
+		return cloneMap(existing), nil
+	}
+	m.systemSettings[key] = cloneMap(value)
 	return cloneMap(value), nil
 }
 

@@ -13,6 +13,8 @@ export interface IPGeo {
   country_code?: string;
   isp?: string;
   asn?: string;
+  latitude?: number;
+  longitude?: number;
   locales?: Record<string, IPGeoLocale>;
 }
 
@@ -32,8 +34,11 @@ export function IPLocation({ ip, geo, compact = false, onRefresh, refreshing = f
   const loc = geo?.locales?.[locale] ?? geo?.locales?.en ?? geo?.locales?.zh;
   const parts = [loc?.country, loc?.region, loc?.city].filter(Boolean);
   const location = parts.length ? parts.join(" / ") : t("geo.unknown");
+  const isp = geo?.isp?.trim() || "";
+  const asn = geo?.asn?.trim() || "";
+  const network = [isp, asn].filter((value, index, values) => value && values.indexOf(value) === index).join(" · ");
   const countryCode = geo?.country_code?.toLowerCase();
-  const title = [displayIP, parts.join(", "), geo?.isp, geo?.asn].filter(Boolean).join(" · ");
+  const title = [displayIP, parts.join(", "), network].filter(Boolean).join(" · ");
   const localNetwork = countryCode === "un" || countryCode === "local";
   const flag = localNetwork ? (
     <span className="ip-location__flag ip-location__flag--local" aria-hidden="true">
@@ -69,6 +74,7 @@ export function IPLocation({ ip, geo, compact = false, onRefresh, refreshing = f
       <span className="ip-location__main">
         <code className="mono">{displayIP}</code>
         {!compact ? <span className="ip-location__place">{location}</span> : null}
+        {network ? <span className="ip-location__network">{network}</span> : null}
       </span>
     </span>
   );

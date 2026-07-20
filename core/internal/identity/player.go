@@ -117,6 +117,8 @@ type IPGeo struct {
 	CountryCode string                 `json:"country_code"`
 	ISP         string                 `json:"isp,omitempty"`
 	ASN         string                 `json:"asn,omitempty"`
+	Latitude    *float64               `json:"latitude,omitempty"`
+	Longitude   *float64               `json:"longitude,omitempty"`
 	Locales     map[string]IPGeoLocale `json:"locales"`
 }
 

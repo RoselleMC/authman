@@ -40,6 +40,8 @@ type ipGeoCandidate struct {
 	cityZH      string
 	isp         string
 	asn         string
+	latitude    string
+	longitude   string
 }
 
 func openIPGeoDatabaseReader(source store.IPGeoSource, filename string) (database ipGeoDatabaseReader, err error) {
@@ -185,8 +187,10 @@ func (r *ipGeoResolver) lookupLocal(ip net.IP) ipGeoLookupResult {
 		cityZH:      vote(func(value ipGeoCandidate) string { return value.cityZH }),
 		isp:         vote(func(value ipGeoCandidate) string { return value.isp }),
 		asn:         vote(func(value ipGeoCandidate) string { return value.asn }),
+		latitude:    vote(func(value ipGeoCandidate) string { return value.latitude }),
+		longitude:   vote(func(value ipGeoCandidate) string { return value.longitude }),
 	}
-	if !candidate.hasLocation() {
+	if candidate.empty() {
 		return ipGeoLookupResult{Evidence: evidence}
 	}
 	return ipGeoLookupResult{Geo: candidate.geo(ip.String()), Provider: "local_database", Evidence: evidence}
@@ -234,6 +238,8 @@ func candidateFromIPInfo(databaseFormat string, info *ipsmodel.IPInfo) ipGeoCand
 		cityZH:      cityNames.zh,
 		isp:         isp,
 		asn:         asn,
+		latitude:    firstInfoValue(info, ipsmodel.Latitude, "lat"),
+		longitude:   firstInfoValue(info, ipsmodel.Longitude, "lon", "lng"),
 	}
 }
 
@@ -289,6 +295,14 @@ func candidateFromMMDB(info *ipsmodel.IPInfo) ipGeoCandidate {
 		mmdbScalar(info.Data, "traits_isp"),
 		organization,
 	)
+	latitude := firstNonEmpty(
+		mmdbNestedScalar(info.Data, "location", "latitude"),
+		mmdbScalar(info.Data, "latitude", "lat"),
+	)
+	longitude := firstNonEmpty(
+		mmdbNestedScalar(info.Data, "location", "longitude"),
+		mmdbScalar(info.Data, "longitude", "lon", "lng"),
+	)
 	return ipGeoCandidate{
 		countryCode: strings.ToUpper(countryCode),
 		countryEN:   countryEN,
@@ -299,6 +313,8 @@ func candidateFromMMDB(info *ipsmodel.IPInfo) ipGeoCandidate {
 		cityZH:      cityZH,
 		isp:         isp,
 		asn:         asn,
+		latitude:    latitude,
+		longitude:   longitude,
 	}
 }
 
@@ -551,12 +567,14 @@ func normalizeASN(value string) string {
 func (candidate ipGeoCandidate) empty() bool {
 	return candidate.countryCode == "" && candidate.countryEN == "" && candidate.countryZH == "" &&
 		candidate.regionEN == "" && candidate.regionZH == "" && candidate.cityEN == "" &&
-		candidate.cityZH == "" && candidate.isp == "" && candidate.asn == ""
+		candidate.cityZH == "" && candidate.isp == "" && candidate.asn == "" &&
+		candidate.latitude == "" && candidate.longitude == ""
 }
 
 func (candidate ipGeoCandidate) hasLocation() bool {
 	return candidate.countryCode != "" || candidate.countryEN != "" || candidate.countryZH != "" ||
-		candidate.regionEN != "" || candidate.regionZH != "" || candidate.cityEN != "" || candidate.cityZH != ""
+		candidate.regionEN != "" || candidate.regionZH != "" || candidate.cityEN != "" || candidate.cityZH != "" ||
+		(coordinateValue(candidate.latitude, -90, 90) != nil && coordinateValue(candidate.longitude, -180, 180) != nil)
 }
 
 func (candidate ipGeoCandidate) geo(ip string) *identity.IPGeo {
@@ -567,7 +585,23 @@ func (candidate ipGeoCandidate) geo(ip string) *identity.IPGeo {
 	if candidate.countryZH != "" || candidate.regionZH != "" || candidate.cityZH != "" {
 		locales["zh"] = identity.IPGeoLocale{Country: candidate.countryZH, Region: candidate.regionZH, City: candidate.cityZH}
 	}
-	return &identity.IPGeo{IP: ip, CountryCode: strings.ToUpper(candidate.countryCode), ISP: candidate.isp, ASN: candidate.asn, Locales: locales}
+	return &identity.IPGeo{
+		IP:          ip,
+		CountryCode: strings.ToUpper(candidate.countryCode),
+		ISP:         candidate.isp,
+		ASN:         candidate.asn,
+		Latitude:    coordinateValue(candidate.latitude, -90, 90),
+		Longitude:   coordinateValue(candidate.longitude, -180, 180),
+		Locales:     locales,
+	}
+}
+
+func coordinateValue(value string, minimum, maximum float64) *float64 {
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || parsed < minimum || parsed > maximum {
+		return nil
+	}
+	return &parsed
 }
 
 func (s *Server) reloadIPGeoSources(ctx context.Context) {

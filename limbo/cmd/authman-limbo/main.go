@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/RoselleMC/authman/internal/playermsg"
+	"github.com/RoselleMC/authman/internal/publicip"
 	"github.com/RoselleMC/authman/limbo"
 	"github.com/RoselleMC/authman/limbo/dialog"
 	"github.com/RoselleMC/authman/limbo/protocol/limbo"
@@ -2160,10 +2161,15 @@ func fatal(err error) {
 type coreClient struct {
 	cfg    config
 	client *http.Client
+	wan    *publicip.Discoverer
 }
 
 func newCoreClient(cfg config) *coreClient {
-	return &coreClient{cfg: cfg, client: &http.Client{Timeout: 8 * time.Second}}
+	return &coreClient{
+		cfg:    cfg,
+		client: &http.Client{Timeout: 8 * time.Second},
+		wan:    publicip.New(nil),
+	}
 }
 
 type heartbeatResponse struct {
@@ -2315,6 +2321,7 @@ func (c *coreClient) heartbeat(ctx context.Context, protocolPack protocolPackInf
 		"instance_fingerprint": instanceFingerprint(c.cfg),
 		"plugin_version":       version,
 		"protocol_pack":        protocolPack,
+		"network":              c.wan.Report(ctx),
 	})
 }
 

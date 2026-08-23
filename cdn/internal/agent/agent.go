@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RoselleMC/authman/internal/publicip"
 	"golang.org/x/net/websocket"
 )
 
@@ -62,6 +63,7 @@ type Agent struct {
 	eventWake        chan struct{}
 	stateSaveTrigger chan struct{}
 	httpClient       *http.Client
+	wan              *publicip.Discoverer
 }
 
 func New(config Config, logger *slog.Logger) (*Agent, error) {
@@ -118,6 +120,7 @@ func New(config Config, logger *slog.Logger) (*Agent, error) {
 			return nil, err
 		}
 	}
+	agent.wan = publicip.New(nil)
 	agent.verifyCachedState()
 	return agent, nil
 }
@@ -206,6 +209,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		"instance_fingerprint": fingerprint,
 		"plugin_version":       Version,
 		"cdn_status":           status,
+		"network":              a.wan.Report(ctx),
 	}
 	var envelope apiEnvelope
 	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

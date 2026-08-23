@@ -27,6 +27,7 @@ const NAV: Array<{ to: string; key: string; icon: string; permission?: string }>
 ];
 
 function titleFor(pathname: string, t: (k: string) => string): string {
+  if (pathname.startsWith("/overview")) return t("nav.admin.overview");
   if (pathname.startsWith("/passports/")) return t("admin.passports.identity");
   if (pathname.startsWith("/profiles/")) return t("admin.profiles.identity");
   if (pathname.startsWith("/audit/")) return t("admin.audit.detail");
@@ -82,22 +83,26 @@ export function CoreShell() {
   }
 
   const navLinks = (variant: "sidebar" | "mobile") =>
-    items.map((item) => (
-      <NavLink
-        key={item.to}
-        to={item.to}
-        end={item.to === "/"}
-        data-testid={variant === "sidebar" ? `nav-${item.key.split(".").pop()}` : `mobile-nav-${item.key.split(".").pop()}`}
-        className={({ isActive }) => cx(variant === "sidebar" ? "nav-item" : "mobile-nav-item", isActive && "is-active")}
-        title={variant === "sidebar" && collapsed ? t(item.key) : undefined}
-        onClick={() => {
-          if (variant === "mobile") setMobileNavOpen(false);
-        }}
-      >
-        <Icon name={item.icon} size={variant === "sidebar" ? 18 : 20} />
-        {variant === "sidebar" && collapsed ? null : <span>{t(item.key)}</span>}
-      </NavLink>
-    ));
+    items.map((item) => {
+      const overviewChildActive = item.to === "/" && location.pathname.startsWith("/overview/");
+      return (
+        <NavLink
+          key={item.to}
+          to={item.to}
+          end={item.to === "/"}
+          aria-current={overviewChildActive ? "page" : undefined}
+          data-testid={variant === "sidebar" ? `nav-${item.key.split(".").pop()}` : `mobile-nav-${item.key.split(".").pop()}`}
+          className={({ isActive }) => cx(variant === "sidebar" ? "nav-item" : "mobile-nav-item", (isActive || overviewChildActive) && "is-active")}
+          title={variant === "sidebar" && collapsed ? t(item.key) : undefined}
+          onClick={() => {
+            if (variant === "mobile") setMobileNavOpen(false);
+          }}
+        >
+          <Icon name={item.icon} size={variant === "sidebar" ? 18 : 20} />
+          {variant === "sidebar" && collapsed ? null : <span>{t(item.key)}</span>}
+        </NavLink>
+      );
+    });
 
   return (
     <div className={cx("admin-shell", collapsed && "is-collapsed")}>

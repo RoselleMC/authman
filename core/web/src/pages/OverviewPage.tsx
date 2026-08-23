@@ -1,3 +1,4 @@
+import { Suspense, lazy, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -7,151 +8,260 @@ import {
   EmptyState,
   ErrorState,
   HealthBanner,
+  Icon,
   PageHeader,
   PageShell,
   Skeleton,
   StatCard,
   StatGrid,
-  asArray,
-  asNumber,
-  asString,
-  coerceAuditEvent,
   cx,
   formatRelativeTime,
-  isObject,
-  mapEnum,
   useI18n,
   type HealthTone,
-  type SafeAuditEvent,
 } from "@authman/shared";
 import { fetchOverview } from "../api/admin";
+import { OverviewTabs } from "./overview/OverviewTabs";
+import { useLiveOverviewMap } from "./overview/useLiveOverviewMap";
 
-type OverviewState = "healthy" | "partial" | "critical" | "empty";
+const WorldMap = lazy(() => import("./overview/WorldMap"));
 
-const STATE_TO_TONE: Record<OverviewState, HealthTone> = {
-  healthy: "success",
-  partial: "warning",
-  critical: "danger",
-  empty: "neutral",
-};
-
-interface SafeOverview {
-  total_players: number;
-  premium_players: number;
-  offline_players: number;
-  recent_offline_login_failures: number;
-  active_nodes: number;
-  mojang_status: OverviewState;
-  audit_events: SafeAuditEvent[];
-}
-
-function coerceOverview(raw: unknown): SafeOverview {
-  const r = isObject(raw) ? raw : {};
-  return {
-    total_players: asNumber(r.total_players, 0),
-    premium_players: asNumber(r.premium_players, 0),
-    offline_players: asNumber(r.offline_players, 0),
-    recent_offline_login_failures: asNumber(r.recent_offline_login_failures, 0),
-    active_nodes: asNumber(r.active_nodes, 0),
-    mojang_status: mapEnum<OverviewState>(asString(r.mojang_status, "empty"), ["healthy", "partial", "critical", "empty"], "empty"),
-    audit_events: asArray(r.audit_events, coerceAuditEvent),
-  };
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+  return `${(value / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
 export function OverviewPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const q = useQuery({
+
+  const overviewQ = useQuery({
     queryKey: ["admin.overview"],
     queryFn: fetchOverview,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
+  const { map, query: mapQ } = useLiveOverviewMap();
+  const s = map.summary;
+  const overview = overviewQ.data;
 
-  const overview = q.data ? coerceOverview(q.data) : null;
-  const state: OverviewState = overview?.mojang_status ?? "empty";
-  const tone = STATE_TO_TONE[state];
-  const mojangBadge =
-    state === "healthy" ? <Badge tone="success" dot>{t("admin.overview.health.healthy")}</Badge>
-    : state === "partial" ? <Badge tone="warning" dot>{t("admin.overview.health.degraded")}</Badge>
-    : state === "critical" ? <Badge tone="danger" dot>{t("admin.overview.health.unavailable")}</Badge>
-    : <Badge tone="neutral" dot>{t("admin.overview.health.empty")}</Badge>;
+  const mojangState = overview?.mojang_status ?? "empty";
+  const mojangTone: HealthTone =
+    mojangState === "healthy" ? "success" : mojangState === "partial" ? "warning" : mojangState === "critical" ? "danger" : "neutral";
+
+  // A single, honest attention banner — only when something is actionable.
+  const attention = useMemo(() => {
+    const items: string[] = [];
+    if (s.activity.failures > 0) items.push(t("admin.overview.attention.failures").replace("{count}", String(s.activity.failures)));
+    if (s.nodes.stale > 0) items.push(t("admin.overview.attention.staleNodes").replace("{count}", String(s.nodes.stale)));
+    if (s.cdn.total > 0 && s.cdn.ready < s.cdn.total) items.push(t("admin.overview.attention.cdn").replace("{count}", String(s.cdn.total - s.cdn.ready)));
+    if (s.geo_sources.error > 0) items.push(t("admin.overview.attention.geo").replace("{count}", String(s.geo_sources.error)));
+    return items;
+  }, [s, t]);
+
+  const unlocatedTotal = s.unlocated.nodes + s.unlocated.players + s.unlocated.activity;
 
   return (
-    <PageShell>
+    <PageShell testId="overview-page" className="overview-page">
       <PageHeader
         title={t("admin.overview.heading")}
         desc={t("admin.overview.desc")}
+        action={
+          map.generated_at ? (
+            <span className="overview-asof">
+              <Icon name="clock" size={13} /> {t("admin.overview.asof").replace("{time}", formatRelativeTime(map.generated_at))}
+            </span>
+          ) : undefined
+        }
       />
-      {q.error ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : null}
-      {overview && state !== "empty" ? (
-        <HealthBanner
-          tone={tone}
-          title={t(`admin.overview.health.${state}`, "Mojang upstream healthy")}
-          desc={t(`admin.overview.state.${state}.desc`)}
-        />
+      <OverviewTabs value="summary" />
+
+      {overviewQ.error && mapQ.error ? <ErrorState error={mapQ.error} onRetry={() => mapQ.refetch()} /> : null}
+
+      {attention.length > 0 ? (
+        <HealthBanner tone="warning" title={t("admin.overview.attention.title")} desc={attention.join(" · ")} />
       ) : null}
 
-      <StatGrid>
-        <StatCard icon="users" label={t("admin.overview.totalPlayers")} value={overview?.total_players} loading={q.isLoading} />
-        <StatCard icon="shield" label={t("admin.overview.premium")} value={overview?.premium_players} tone="info" loading={q.isLoading} />
-        <StatCard icon="user" label={t("admin.overview.offline")} value={overview?.offline_players} loading={q.isLoading} />
-        <StatCard
-          icon="alert"
-          label={t("admin.overview.failures")}
-          value={overview?.recent_offline_login_failures}
-          sub={t("admin.overview.last24h")}
-          tone={(overview?.recent_offline_login_failures ?? 0) > 0 ? "warning" : "neutral"}
-          loading={q.isLoading}
-        />
-        <StatCard icon="server" label={t("admin.overview.nodes")} value={overview?.active_nodes} tone="success" loading={q.isLoading} />
-        <StatCard
-          icon="activity"
-          label={t("admin.overview.mojang")}
-          value={mojangBadge}
-          tone={tone === "neutral" ? "neutral" : tone === "success" ? "success" : tone === "warning" ? "warning" : "danger"}
-        />
-      </StatGrid>
+      <div className="overview-primary" role="tabpanel" aria-label={t("admin.overview.tab.summary")}>
+        <div className="overview-kpi-rail">
+          <StatGrid>
+            <StatCard icon="users" label={t("admin.overview.kpi.online")} value={s.players_online} tone={s.players_online > 0 ? "success" : "neutral"} loading={mapQ.isLoading} />
+            <StatCard
+              icon="server"
+              label={t("admin.overview.kpi.nodes")}
+              value={<Fraction now={s.nodes.online} total={s.nodes.total} />}
+              tone={s.nodes.stale > 0 ? "warning" : "neutral"}
+              loading={mapQ.isLoading}
+            />
+            <StatCard
+              icon="globe"
+              label={t("admin.overview.kpi.cdn")}
+              value={<Fraction now={s.cdn.ready} total={s.cdn.total} />}
+              tone={s.cdn.total > 0 && s.cdn.ready < s.cdn.total ? "warning" : "neutral"}
+              loading={mapQ.isLoading}
+            />
+            <StatCard icon="arrowRight" label={t("admin.overview.kpi.logins")} value={s.activity.logins} sub={t("admin.overview.window")} loading={mapQ.isLoading} />
+            <StatCard icon="layers" label={t("admin.overview.kpi.transfers")} value={s.activity.transfers} sub={t("admin.overview.window")} loading={mapQ.isLoading} />
+            <StatCard
+              icon="alert"
+              label={t("admin.overview.kpi.failures")}
+              value={s.activity.failures}
+              sub={t("admin.overview.window")}
+              tone={s.activity.failures > 0 ? "danger" : "neutral"}
+              loading={mapQ.isLoading}
+            />
+          </StatGrid>
+        </div>
 
-      <Card
-        testId="overview-audit-card"
-        title={t("admin.overview.audit")}
-        actions={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate("/audit")}
-            data-testid="overview-audit-viewAll"
-          >
-            {t("admin.overview.viewAll")}
-          </Button>
-        }
-        noBody
-      >
-        {q.isLoading ? (
-          <div style={{ padding: 16 }}>
-            <Skeleton height={16} />
-            <div style={{ height: 8 }} />
-            <Skeleton height={16} />
+        <Card
+          testId="overview-map-card"
+          className="overview-map-card"
+          title={t("admin.overview.map.title")}
+          actions={
+            unlocatedTotal > 0 ? (
+              <Badge tone="neutral">{t("admin.overview.map.unlocated").replace("{count}", String(unlocatedTotal))}</Badge>
+            ) : null
+          }
+          noBody
+        >
+          <Suspense fallback={<div className="overview-map__fallback"><Skeleton height={420} radius={8} /></div>}>
+            <WorldMap
+              entities={map.entities}
+              flows={map.flows}
+              loading={mapQ.isLoading}
+              error={mapQ.error && !mapQ.data ? mapQ.error : undefined}
+              onRetry={() => mapQ.refetch()}
+              unlocated={s.unlocated}
+            />
+          </Suspense>
+        </Card>
+      </div>
+
+      <div className="overview-panels">
+        <Card testId="overview-infra" title={t("admin.overview.infra.title")} noBody>
+          <div className="overview-rows">
+            <OverviewRow
+              icon="layers"
+              label={t("admin.overview.infra.portals")}
+              value={<Fraction now={s.portals.online} total={s.portals.total} />}
+              tone={s.portals.total > 0 && s.portals.online < s.portals.total ? "warning" : "neutral"}
+              onClick={() => navigate("/login-portals")}
+            />
+            <OverviewRow
+              icon="server"
+              label={t("admin.overview.infra.downstreams")}
+              value={<Fraction now={s.downstreams.online} total={s.downstreams.total} />}
+              tone={s.downstreams.total > 0 && s.downstreams.online < s.downstreams.total ? "warning" : "neutral"}
+              onClick={() => navigate("/nodes")}
+            />
+            <OverviewRow
+              icon="globe"
+              label={t("admin.overview.infra.cdn")}
+              value={<Fraction now={s.cdn.ready} total={s.cdn.total} />}
+              tone={s.cdn.total > 0 && s.cdn.ready < s.cdn.total ? "warning" : "neutral"}
+              onClick={() => navigate("/cdn")}
+            />
+            <OverviewRow
+              icon="activity"
+              label={t("admin.overview.infra.mojang")}
+              value={<Badge tone={mojangTone} dot>{t(`admin.overview.health.${mojangState}`, mojangState)}</Badge>}
+              onClick={() => navigate("/settings/mojang")}
+            />
           </div>
-        ) : !overview || overview.audit_events.length === 0 ? (
-          <EmptyState icon="list" title={t("common.empty")} testId="overview-audit-empty" />
-        ) : (
-          <ul className="mini-audit">
-            {overview.audit_events.slice(0, 6).map((ev) => (
-              <li key={ev.id || `${ev.event_type}-${ev.created_at}`} className="mini-audit-item" data-testid={`overview-audit-${ev.id || ev.event_type}`}>
-                <span className={cx("actor-tag", `actor-tag--${ev.actor_type}`)}>{t(`admin.audit.actor.${ev.actor_type}`, ev.actor_type)}</span>
-                <span className="mini-audit-event">
-                  <span>{t(`audit.event.${ev.event_type}`, ev.event_type)}</span>
-                  <code className="mono event-type">{ev.event_type}</code>
-                </span>
-                <span className="mini-audit-target">{ev.target_label}</span>
-                <span className="mini-audit-time">{formatRelativeTime(ev.created_at)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
+        </Card>
+
+        <Card testId="overview-delivery" title={t("admin.overview.delivery.title")} noBody>
+          <div className="overview-rows">
+            <OverviewRow icon="download" label={t("admin.overview.delivery.transfers")} value={String(s.cdn.active_transfers)} onClick={() => navigate("/cdn")} />
+            <OverviewRow icon="activity" label={t("admin.overview.delivery.egress")} value={`${formatBytes(s.cdn.egress_bytes_per_second)}/s`} onClick={() => navigate("/cdn")} />
+            <OverviewRow
+              icon="database"
+              label={t("admin.overview.delivery.geo")}
+              value={<Fraction now={s.geo_sources.ready} total={s.geo_sources.total} />}
+              tone={s.geo_sources.error > 0 ? "danger" : "neutral"}
+              onClick={() => navigate("/settings/geo")}
+            />
+            <OverviewRow
+              icon="user"
+              label={t("admin.overview.delivery.identities")}
+              value={overview ? String(overview.total_players) : "—"}
+              sub={overview ? t("admin.overview.delivery.identitiesSub").replace("{premium}", String(overview.premium_players)).replace("{offline}", String(overview.offline_players)) : undefined}
+              onClick={() => navigate("/profiles")}
+            />
+          </div>
+        </Card>
+
+        <Card
+          testId="overview-audit-card"
+          className="overview-audit-card"
+          title={t("admin.overview.audit")}
+          actions={
+            <Button variant="ghost" size="sm" onClick={() => navigate("/audit")} data-testid="overview-audit-viewAll">
+              {t("admin.overview.viewAll")}
+            </Button>
+          }
+          noBody
+        >
+          {overviewQ.isLoading ? (
+            <div style={{ padding: 16 }}>
+              <Skeleton height={16} />
+              <div style={{ height: 8 }} />
+              <Skeleton height={16} />
+            </div>
+          ) : !overview || overview.audit_events.length === 0 ? (
+            <EmptyState icon="list" title={t("common.empty")} testId="overview-audit-empty" />
+          ) : (
+            <div className="overview-audit-scroll">
+              <ul className="mini-audit">
+                {overview.audit_events.slice(0, 6).map((ev) => (
+                  <li key={ev.id || `${ev.event_type}-${ev.created_at}`} className="mini-audit-item" data-testid={`overview-audit-${ev.id || ev.event_type}`}>
+                    <span className={cx("actor-tag", `actor-tag--${ev.actor_type}`)}>{t(`admin.audit.actor.${ev.actor_type}`, ev.actor_type)}</span>
+                    <span className="mini-audit-event">
+                      <span>{t(`audit.event.${ev.event_type}`, ev.event_type)}</span>
+                      <code className="mono event-type">{ev.event_type}</code>
+                    </span>
+                    <span className="mini-audit-target" title={ev.target_label}>{ev.target_label}</span>
+                    <span className="mini-audit-time">{formatRelativeTime(ev.created_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Card>
+      </div>
     </PageShell>
+  );
+}
+
+function Fraction({ now, total }: { now: number; total: number }) {
+  return (
+    <span className="overview-fraction">
+      {now}
+      <small>/{total}</small>
+    </span>
+  );
+}
+
+interface OverviewRowProps {
+  icon: string;
+  label: string;
+  value: React.ReactNode;
+  sub?: string;
+  tone?: "neutral" | "warning" | "danger";
+  onClick?: () => void;
+}
+
+function OverviewRow({ icon, label, value, sub, tone = "neutral", onClick }: OverviewRowProps) {
+  return (
+    <button type="button" className={cx("overview-row", tone !== "neutral" && `overview-row--${tone}`)} onClick={onClick}>
+      <span className="overview-row__icon"><Icon name={icon} size={16} /></span>
+      <span className="overview-row__label">
+        <span className="overview-row__label-main">{label}</span>
+        {sub ? <small>{sub}</small> : null}
+      </span>
+      <span className="overview-row__value">{value}</span>
+      <Icon name="chevronRight" size={15} />
+    </button>
   );
 }

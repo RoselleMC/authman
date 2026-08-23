@@ -1,8 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
 import { cx } from "../utils/cx";
 import { useI18n } from "../i18n/I18nProvider";
+
+// Kept in sync with the ui-toast-exit duration in animations.css.
+const TOAST_EXIT_MS = 200;
 
 export type ToastTone = "info" | "success" | "warning" | "danger";
 
@@ -38,10 +41,42 @@ const TONE_ICON = { info: "info", success: "check", warning: "alert", danger: "a
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [leaving, setLeaving] = useState<number[]>([]);
+  const removeTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const { t } = useI18n();
 
-  const dismiss = useCallback((id: number) => {
-    setToasts((list) => list.filter((t) => t.id !== id));
+  const remove = useCallback((id: number) => {
+    const timer = removeTimers.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      removeTimers.current.delete(id);
+    }
+    setToasts((list) => list.filter((toast) => toast.id !== id));
+    setLeaving((list) => list.filter((leavingId) => leavingId !== id));
+  }, []);
+
+  // Play the exit animation, then unmount — unless motion is reduced, in which
+  // case the element is removed immediately (matching the Dialog behaviour).
+  const dismiss = useCallback(
+    (id: number) => {
+      const reduce = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (reduce) {
+        remove(id);
+        return;
+      }
+      if (removeTimers.current.has(id)) return; // already leaving
+      setLeaving((list) => (list.includes(id) ? list : [...list, id]));
+      removeTimers.current.set(id, setTimeout(() => remove(id), TOAST_EXIT_MS));
+    },
+    [remove],
+  );
+
+  useEffect(() => {
+    const timers = removeTimers.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   const push = useCallback(
@@ -72,7 +107,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="toast-region" aria-live="polite" data-testid="toast-region">
         {toasts.map((toast) => (
-          <div key={toast.id} className={cx("toast", toast.tone && `toast--${toast.tone}`)} data-testid={`toast-${toast.tone}`}>
+          <div key={toast.id} className={cx("toast", toast.tone && `toast--${toast.tone}`, leaving.includes(toast.id) && "is-leaving")} data-testid={`toast-${toast.tone}`}>
             <Icon
               name={TONE_ICON[toast.tone]}
               size={16}

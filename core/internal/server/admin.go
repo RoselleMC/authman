@@ -2481,6 +2481,11 @@ func downstreamServerFromRequest(req downstreamServerRequest) (store.DownstreamS
 	for key, value := range req.RoutingConfig {
 		routingConfig[key] = value
 	}
+	location, err := normalizeDeploymentLocationConfig(routingConfig)
+	if err != nil {
+		return store.DownstreamServer{}, api.NewError(http.StatusBadRequest, "server.location_invalid", err.Error())
+	}
+	copyDeploymentLocationConfig(routingConfig, location)
 	if raw, ok := routingConfig["motd"].(string); ok {
 		routingConfig["motd"] = store.LimitMiniMessageLines(raw, store.DefaultMOTDMaxLines)
 	}
@@ -3578,7 +3583,10 @@ func (s *Server) auditWithClientIP(r *http.Request, ipOverride string, actorType
 	if _, ok := details["user_agent"]; !ok {
 		details["user_agent"] = strings.TrimSpace(r.UserAgent())
 	}
-	_, _ = s.store.AppendAuditEvent(r.Context(), audit.NewEvent(time.Now(), actorType, actorID, target, targetID, eventType, details))
+	event, err := s.store.AppendAuditEvent(r.Context(), audit.NewEvent(time.Now(), actorType, actorID, target, targetID, eventType, details))
+	if err == nil && s.overviewEvents != nil && overviewMapAuditIP(event) != "" {
+		s.overviewEvents.publish(event)
+	}
 }
 
 func clientIP(r *http.Request) string {

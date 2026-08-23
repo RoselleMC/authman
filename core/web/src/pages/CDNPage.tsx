@@ -101,7 +101,7 @@ export function CDNPage() {
       key: "ready",
       header: t("admin.cdn.col.ready"),
       minWidth: "110px",
-      render: (entry) => <Badge tone={entry.cdn_status?.ready ? "success" : entry.status === "active" ? "warning" : "neutral"} dot>{t(entry.cdn_status?.ready ? "admin.cdn.ready" : "admin.cdn.notReady")}</Badge>,
+      render: (entry) => <Badge tone={entry.cdn_status?.ready ? "success" : entry.cdn_status?.heartbeat_fresh ? "warning" : "neutral"} dot>{t(entry.cdn_status?.ready ? "admin.cdn.ready" : "admin.cdn.notReady")}</Badge>,
     },
     {
       key: "location",

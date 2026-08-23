@@ -127,6 +127,102 @@ export async function fetchOverview(): Promise<AdminOverview> {
   return res.data;
 }
 
+export type OverviewMapEntityType = "core" | "portal" | "downstream" | "cdn" | "player" | "other";
+export type OverviewMapEntityStatus = "online" | "recent" | "stale" | "degraded" | "offline";
+export type OverviewMapFlowPhase = "login" | "transfer" | "access" | "connection";
+export type OverviewMapFlowOutcome = "success" | "failure" | "neutral";
+
+export interface OverviewMapEntityMetrics {
+  online_players?: number;
+  max_players?: number;
+  active_transfers?: number;
+  egress_bytes_per_second?: number;
+  cached_bytes?: number;
+  cached_assets?: number;
+  reachable?: boolean;
+  success_rate?: number;
+}
+
+export interface OverviewMapEntity {
+  id: string;
+  type: OverviewMapEntityType;
+  name: string;
+  status: OverviewMapEntityStatus;
+  ip?: string;
+  lat: number;
+  lon: number;
+  coordinate_precision?: "country" | "core";
+  geo?: import("@authman/shared").IPGeo | null;
+  last_seen?: string | null;
+  expires_at?: string | null;
+  server_id?: string;
+  event_type?: string;
+  outcome?: OverviewMapFlowOutcome;
+  destination_label?: string;
+  metrics?: OverviewMapEntityMetrics | null;
+}
+
+export interface OverviewMapUnlocatedActivity {
+  id: string;
+  type: OverviewMapEntityType;
+  name: string;
+  status: "recent";
+  ip: string;
+  last_seen: string;
+  expires_at: string;
+  event_type: string;
+  outcome: OverviewMapFlowOutcome;
+  destination?: { lat: number; lon: number } | null;
+  destination_label: string;
+}
+
+export interface OverviewMapFlow {
+  id: string;
+  phase: OverviewMapFlowPhase;
+  outcome: OverviewMapFlowOutcome;
+  ts: string;
+  from: { lat: number; lon: number };
+  to: { lat: number; lon: number };
+  from_entity_id?: string;
+  to_entity_id?: string;
+  from_label?: string;
+  to_label?: string;
+  persistent?: boolean;
+  expires_at?: string | null;
+}
+
+export interface OverviewMapSummary {
+  players_online: number;
+  players_shown: number;
+  nodes: { total: number; online: number; stale: number };
+  portals: { total: number; online: number };
+  downstreams: { total: number; online: number };
+  cdn: { total: number; ready: number; active_transfers: number; egress_bytes_per_second: number };
+  activity: { logins: number; transfers: number; failures: number };
+  geo_sources: { total: number; ready: number; error: number };
+  located: number;
+  unlocated: { nodes: number; players: number; activity: number };
+}
+
+export interface OverviewMap {
+  generated_at: string;
+  window_seconds: number;
+  activity_ttl_seconds: number;
+  summary: OverviewMapSummary;
+  entities: OverviewMapEntity[];
+  flows: OverviewMapFlow[];
+  unlocated_activities: OverviewMapUnlocatedActivity[];
+}
+
+export async function fetchOverviewMap(): Promise<OverviewMap> {
+  const res = await apiFetch<OverviewMap>("/admin/overview/map");
+  return res.data;
+}
+
+export function overviewMapEventsURL(): string {
+  return `${getRuntimeConfig().apiBase}/admin/overview/map/events`;
+}
+
 export interface PlayerListMeta {
   total: number;
   page: number;
@@ -502,6 +598,16 @@ export interface VelocityNode {
   protocol_pack?: LimboProtocolPackState;
   runtime_module?: VelocityRuntimeNodeState;
   cdn_status?: CDNNodeStatus;
+  observed_ip?: string;
+  reported_wan_ip?: string;
+  wan_ip_checked_at?: string | null;
+  wan_ip_source_count?: number;
+  wan_ip_consensus?: number;
+  wan_ip_error?: string | null;
+  effective_ip?: string;
+  effective_ip_source?: "observed" | "instance" | "core" | "";
+  geo?: import("@authman/shared").IPGeo | null;
+  detected_geo?: import("@authman/shared").IPGeo | null;
 }
 
 export interface VelocityRuntimeRelease {
@@ -659,6 +765,14 @@ export async function createNode(input: { name: string; kind?: "limbo_portal" | 
 export interface CDNNodeStatus {
   node_id: string;
   observed_ip: string;
+  connection_ip?: string;
+  reported_wan_ip?: string;
+  wan_ip_checked_at?: string | null;
+  wan_ip_source_count?: number;
+  wan_ip_consensus?: number;
+  wan_ip_error?: string | null;
+  effective_ip?: string;
+  effective_ip_source?: "observed" | "instance" | "core" | "";
   geo?: import("@authman/shared").IPGeo | null;
   detected_geo?: import("@authman/shared").IPGeo | null;
   manifest_revision: string;
@@ -1413,6 +1527,13 @@ export interface DownstreamServer {
     resource_pack_enabled?: boolean;
     resource_pack_required?: boolean;
     resource_packs?: DownstreamResourcePack[];
+    location_mode?: "auto" | "manual";
+    location_country_code?: string;
+    location_country?: string;
+    location_region?: string;
+    location_city?: string;
+    location_latitude?: number | null;
+    location_longitude?: number | null;
   };
   target: {
     server_id: string;

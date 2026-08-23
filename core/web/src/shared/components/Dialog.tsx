@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { Icon, type IconName } from "./Icon";
 import { cx } from "../utils/cx";
 
@@ -26,6 +26,37 @@ const TONE_STYLE: Record<DialogIconTone, CSSProperties> = {
 };
 
 export function Dialog({ open, onClose, icon, iconTone = "neutral", title, desc, children, footer, testId, size = "md" }: Props) {
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return undefined;
+    }
+    if (!rendered) return undefined;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setRendered(false);
+      setClosing(false);
+      return undefined;
+    }
+    setClosing(true);
+    closeTimer.current = setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+      closeTimer.current = null;
+    }, 190);
+    return () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    };
+  }, [open, rendered]);
+
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
@@ -35,13 +66,14 @@ export function Dialog({ open, onClose, icon, iconTone = "neutral", title, desc,
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
   return (
     <div
-      className="overlay"
+      className={cx("overlay", closing && "is-closing")}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
+      data-state={closing ? "closing" : "open"}
       data-testid={testId}
     >
       <div className={cx("dialog", size !== "md" ? `dialog--${size}` : null)} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}>

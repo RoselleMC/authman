@@ -19,6 +19,7 @@ build/
 # Agent handoff and project notes are local-only.
 /AGENTS.md
 /CLAUDE.md
+/.codex/
 /docs/
 /regress/
 

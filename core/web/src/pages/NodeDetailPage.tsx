@@ -18,10 +18,12 @@ import {
   DetailGrid,
   DetailIdentifier,
   DetailSummary,
+  DeploymentLocationFields,
   ErrorState,
   Field,
   Icon,
   Input,
+  IPLocation,
   PageShell,
   coerceVelocityNode,
   coerceLimboProtocolPackState,
@@ -57,6 +59,13 @@ interface FormState {
   downstream_initial_server: string;
   downstream_holding_server: string;
   downstream_validation_timeout_seconds: string;
+  location_mode: "auto" | "manual";
+  location_country_code: string;
+  location_country: string;
+  location_region: string;
+  location_city: string;
+  location_latitude: number | null;
+  location_longitude: number | null;
 }
 
 function text(value: unknown, fallback = ""): string {
@@ -69,6 +78,10 @@ function numberText(value: unknown, fallback: number): string {
 
 function boolValue(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
+}
+
+function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function toForm(n: SafeVelocityNode): FormState {
@@ -86,11 +99,31 @@ function toForm(n: SafeVelocityNode): FormState {
     downstream_initial_server: text(cfg.downstream_initial_server, text(cfg.gate_initial_server)),
     downstream_holding_server: text(cfg.downstream_holding_server, text(cfg.gate_holding_server)),
     downstream_validation_timeout_seconds: numberText(cfg.downstream_validation_timeout_seconds, 10),
+    location_mode: cfg.location_mode === "manual" ? "manual" : "auto",
+    location_country_code: text(cfg.location_country_code),
+    location_country: text(cfg.location_country),
+    location_region: text(cfg.location_region),
+    location_city: text(cfg.location_city),
+    location_latitude: nullableNumber(cfg.location_latitude),
+    location_longitude: nullableNumber(cfg.location_longitude),
+  };
+}
+
+function locationRuntime(form: FormState): Record<string, unknown> {
+  return {
+    location_mode: form.location_mode,
+    location_country_code: form.location_country_code.trim().toUpperCase(),
+    location_country: form.location_country.trim(),
+    location_region: form.location_region.trim(),
+    location_city: form.location_city.trim(),
+    location_latitude: form.location_latitude,
+    location_longitude: form.location_longitude,
   };
 }
 
 function toRuntime(form: FormState): Record<string, unknown> {
   return {
+	...locationRuntime(form),
     node_name: form.name.trim(),
     server_id: form.server_id.trim(),
     heartbeat_interval_seconds: Number(form.heartbeat_interval_seconds) || 60,
@@ -104,6 +137,7 @@ function toRuntime(form: FormState): Record<string, unknown> {
 
 function toLimboRuntime(form: FormState): Record<string, unknown> {
   return {
+	...locationRuntime(form),
     proxy_protocol_enabled: form.proxy_protocol_enabled,
     proxy_protocol_restrict_trusted_proxies: form.proxy_protocol_restrict_trusted_proxies,
     proxy_protocol_trusted_proxies: form.proxy_protocol_trusted_proxies.trim(),
@@ -361,6 +395,40 @@ export function NodeDetailPage() {
                 <code className="mono fingerprint">{node.token_fingerprint || "—"}</code>
               </DefRow>
             </DefList>
+          </Card>
+
+          <Card title={t("deploymentLocation.heading")}>
+            <p className="card-foot-note" style={{ marginTop: 0 }}>
+              <Icon name="map" size={13} /> {t("deploymentLocation.node.desc")}
+            </p>
+            <DefList>
+              <DefRow k={t("deploymentLocation.observed")}>
+                <code className="mono">{node.observed_ip || "—"}</code>
+              </DefRow>
+              <DefRow k={t("deploymentLocation.reportedWan")}>
+                <IPLocation
+                  ip={node.reported_wan_ip}
+                  geo={node.effective_ip_source === "instance" ? node.detected_geo : null}
+                />
+              </DefRow>
+              <DefRow k={t("deploymentLocation.effective")}>
+                <span className="row-actions">
+                  <IPLocation ip={node.effective_ip} geo={node.geo} />
+                  {node.effective_ip_source ? (
+                    <Badge tone={node.effective_ip_source === "core" ? "warning" : "neutral"}>
+                      {t(`deploymentLocation.source.${node.effective_ip_source}`)}
+                    </Badge>
+                  ) : null}
+                </span>
+              </DefRow>
+            </DefList>
+            {node.wan_ip_error ? <p className="card-foot-note">{node.wan_ip_error}</p> : null}
+            <DeploymentLocationFields
+              value={form}
+              onChange={(locationPatch) => setForm((current) => current ? { ...current, ...locationPatch } : current)}
+              autoHint={t("deploymentLocation.node.autoHint")}
+              testIdPrefix="node-location"
+            />
           </Card>
 
           {node.kind === "downstream_velocity" ? (

@@ -665,6 +665,45 @@ func TestIPGeoResolverFillsMissingCityFromAnotherLocalizedSource(t *testing.T) {
 	}
 }
 
+func TestIPGeoResolverKeepsCoordinatesWithMostSpecificWinningLocation(t *testing.T) {
+	resolver := newIPGeoResolver()
+	resolver.configure(time.Hour, time.Second)
+	resolver.replaceReaders([]ipGeoDatabaseReader{
+		{
+			source: store.IPGeoSource{ID: "country", Name: "Country coordinates", DataFamily: "country", Weight: 2},
+			reader: fakeMMDBIPGeoReader(map[string]string{
+				"country":   `{"iso_code":"CN","names":{"en":"China","zh-CN":"中国"}}`,
+				"latitude":  "34.7732",
+				"longitude": "113.722",
+			}),
+		},
+		{
+			source: store.IPGeoSource{ID: "city", Name: "City coordinates", DataFamily: "city", Weight: 1},
+			reader: fakeMMDBIPGeoReader(map[string]string{
+				"country_code": "CN",
+				"city":         `{"names":{"en":"Taizhou (Haimen)","zh-CN":"台州（海门）"}}`,
+				"latitude":     "28.6528",
+				"longitude":    "121.427",
+			}),
+		},
+	})
+	resolver.external = func(context.Context, string) ipGeoLookupResult {
+		t.Fatal("external fallback should not be called")
+		return ipGeoLookupResult{}
+	}
+
+	result := resolver.lookupDetailed(context.Background(), "125.126.42.252")
+	if result.Geo == nil || result.Geo.Latitude == nil || result.Geo.Longitude == nil {
+		t.Fatalf("combined local result has no coordinates: %#v", result.Geo)
+	}
+	if got := result.Geo.Locales["en"].City; got != "Taizhou (Haimen)" {
+		t.Fatalf("city = %q, want Taizhou (Haimen)", got)
+	}
+	if *result.Geo.Latitude != 28.6528 || *result.Geo.Longitude != 121.427 {
+		t.Fatalf("coordinates = %f,%f, want 28.6528,121.427", *result.Geo.Latitude, *result.Geo.Longitude)
+	}
+}
+
 func TestIPGeoPlainReaderUsesSJZARGeoNamesTranslations(t *testing.T) {
 	tests := []struct {
 		name    string

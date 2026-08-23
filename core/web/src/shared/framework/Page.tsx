@@ -1,14 +1,15 @@
 import type { ReactNode } from "react";
 import { Icon } from "../components/Icon";
+import { cx } from "../utils/cx";
 
 /**
  * Outer wrapper for every admin and player page. Sets max-width and
  * standardizes vertical rhythm via the .page class. Page bodies should
  * never set their own max-width / margin / padding.
  */
-export function PageShell({ children, testId }: { children: ReactNode; testId?: string }) {
+export function PageShell({ children, testId, className }: { children: ReactNode; testId?: string; className?: string }) {
   return (
-    <div className="page" data-testid={testId}>
+    <div className={cx("page", className)} data-testid={testId}>
       {children}
     </div>
   );

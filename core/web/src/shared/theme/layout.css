@@ -306,7 +306,7 @@
   .pcard-grid { grid-template-columns: 1fr; }
   .admin-content { padding: 20px 16px; }
 }
-@media (max-width: 620px) {
+@media (max-width: 760px) {
   .admin-shell,
   .admin-shell.is-collapsed { grid-template-columns: 1fr; }
   .sidebar { display: none; }

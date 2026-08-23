@@ -371,7 +371,7 @@ func (s *Server) recordCDNNodeStatus(r *http.Request, n node.Node, report *nodeC
 	if err != nil {
 		status = store.CDNNodeStatus{NodeID: n.ID}
 	}
-	observedIP := normalizeClientIPValue(clientIP(r))
+	observedIP, _ := s.effectiveNodeIP(r.Context(), n.ID)
 	if observedIP != "" && (status.ObservedIP != observedIP || status.Geo == nil) {
 		status.ObservedIP = observedIP
 		status.Geo = s.lookupIPGeo(r.Context(), observedIP)
@@ -747,32 +747,7 @@ func containsCDNID(values []string, target string) bool {
 }
 
 func effectiveCDNNodeGeo(config map[string]any, detected *identity.IPGeo) *identity.IPGeo {
-	if !strings.EqualFold(stringValue(config["location_mode"], "auto"), "manual") {
-		return detected
-	}
-	latitude, latitudeOK := cdnOptionalFloat(config["location_latitude"])
-	longitude, longitudeOK := cdnOptionalFloat(config["location_longitude"])
-	geo := &identity.IPGeo{
-		IP:          "",
-		CountryCode: strings.ToUpper(strings.TrimSpace(stringValue(config["location_country_code"], ""))),
-		Locales: map[string]identity.IPGeoLocale{"en": {
-			Country: strings.TrimSpace(stringValue(config["location_country"], "")),
-			Region:  strings.TrimSpace(stringValue(config["location_region"], "")),
-			City:    strings.TrimSpace(stringValue(config["location_city"], "")),
-		}},
-	}
-	if detected != nil {
-		geo.IP = detected.IP
-		geo.ISP = detected.ISP
-		geo.ASN = detected.ASN
-	}
-	if latitudeOK {
-		geo.Latitude = &latitude
-	}
-	if longitudeOK {
-		geo.Longitude = &longitude
-	}
-	return geo
+	return effectiveDeploymentLocationGeo(config, detected)
 }
 
 func cdnNetworkAffinityScore(nodeGeo *identity.IPGeo, playerGeo *identity.IPGeo) float64 {
@@ -1193,7 +1168,22 @@ func (s *Server) cdnNodeStatusData(ctx context.Context, n node.Node) map[string]
 		status = store.CDNNodeStatus{NodeID: n.ID}
 	}
 	manifestRevision, _ := s.currentCDNManifestRevision(ctx)
-	return cdnNodeStatusMap(status, config, manifestRevision)
+	data := cdnNodeStatusMap(status, config, manifestRevision)
+	observation, _ := s.nodeNetworkObservation(n.ID)
+	effectiveIP, effectiveIPSource := s.effectiveNodeIP(ctx, n.ID)
+	data["connection_ip"] = observation.ObservedIP
+	data["reported_wan_ip"] = observation.Network.WANIP
+	if observation.Network.CheckedAt.IsZero() {
+		data["wan_ip_checked_at"] = nil
+	} else {
+		data["wan_ip_checked_at"] = observation.Network.CheckedAt
+	}
+	data["wan_ip_source_count"] = observation.Network.SourceCount
+	data["wan_ip_consensus"] = observation.Network.ConsensusCount
+	data["wan_ip_error"] = emptyStringNil(observation.Network.LastError)
+	data["effective_ip"] = effectiveIP
+	data["effective_ip_source"] = effectiveIPSource
+	return data
 }
 
 func cdnNodeStatusMap(status store.CDNNodeStatus, config map[string]any, currentManifest string) map[string]any {
@@ -1281,14 +1271,15 @@ func (s *Server) cdnRuntimeConfig(n node.Node, communication nodeCommunicationSe
 }
 
 func defaultCDNRuntimeConfig() map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"public_base_url": "", "serving_enabled": true, "sync_interval_seconds": 30,
 		"sync_download_timeout_seconds": 3600, "health_probe_interval_seconds": 30, "health_probe_path": "/healthz", "max_concurrent_transfers": 0,
 		"max_bandwidth_mbps": float64(0), "per_transfer_bandwidth_mbps": float64(0), "selection_weight": 100,
 		"ticket_ttl_seconds": int(cdnDefaultTicketTTL / time.Second), "scope_level": "global", "scope_country_code": "",
-		"scope_region": "", "scope_city": "", "location_mode": "auto", "location_country_code": "",
-		"location_country": "", "location_region": "", "location_city": "", "location_latitude": nil, "location_longitude": nil,
+		"scope_region": "", "scope_city": "",
 	}
+	copyDeploymentLocationConfig(out, defaultDeploymentLocationConfig())
+	return out
 }
 
 func normalizeCDNRuntimeConfig(input map[string]any) (map[string]any, error) {
@@ -1328,33 +1319,21 @@ func normalizeCDNRuntimeConfig(input map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("scope level must be global, country, region, or city")
 	}
 	out["scope_level"] = scopeLevel
-	locationMode := strings.ToLower(strings.TrimSpace(stringValue(input["location_mode"], "auto")))
-	if locationMode != "auto" && locationMode != "manual" {
-		return nil, fmt.Errorf("location mode must be auto or manual")
-	}
-	out["location_mode"] = locationMode
-	for _, key := range []string{"scope_region", "scope_city", "location_country", "location_region", "location_city"} {
+	for _, key := range []string{"scope_region", "scope_city"} {
 		out[key] = strings.TrimSpace(stringValue(input[key], ""))
 	}
-	for _, key := range []string{"scope_country_code", "location_country_code"} {
+	for _, key := range []string{"scope_country_code"} {
 		value := strings.ToUpper(strings.TrimSpace(stringValue(input[key], "")))
 		if value != "" && len(value) != 2 {
 			return nil, fmt.Errorf("%s must be a two-letter country code", key)
 		}
 		out[key] = value
 	}
-	if value, ok := cdnOptionalFloat(input["location_latitude"]); ok {
-		if value < -90 || value > 90 {
-			return nil, fmt.Errorf("location latitude must be between -90 and 90")
-		}
-		out["location_latitude"] = value
+	location, err := normalizeDeploymentLocationConfig(input)
+	if err != nil {
+		return nil, err
 	}
-	if value, ok := cdnOptionalFloat(input["location_longitude"]); ok {
-		if value < -180 || value > 180 {
-			return nil, fmt.Errorf("location longitude must be between -180 and 180")
-		}
-		out["location_longitude"] = value
-	}
+	copyDeploymentLocationConfig(out, location)
 	return out, nil
 }
 

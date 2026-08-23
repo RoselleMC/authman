@@ -1,5 +1,6 @@
 package com.iroselle.authman
 
+import com.google.gson.Gson
 import com.iroselle.authman.api.AuthmanClient
 import com.iroselle.authman.api.handleRuntimeNodeMessage
 import com.iroselle.authman.api.parseRuntimeSync
@@ -11,6 +12,7 @@ import com.iroselle.authman.model.DownstreamServerOption
 import com.iroselle.authman.model.NodeAction
 import com.iroselle.authman.model.NodeActionAck
 import com.iroselle.authman.model.PortalLinkResult
+import com.iroselle.authman.network.PublicIPDiscovery
 import com.iroselle.authman.spi.AuthmanRuntimeContext
 import com.iroselle.authman.spi.AuthmanRuntimeModule
 import com.iroselle.authman.spi.AuthmanRuntimeStatus
@@ -29,6 +31,8 @@ import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
 
 class AuthmanPlugin : AuthmanRuntimeModule {
+    private val gson = Gson()
+    private val publicIPDiscovery = PublicIPDiscovery()
     private lateinit var context: AuthmanRuntimeContext
     private lateinit var server: ProxyServer
     private lateinit var logger: Logger
@@ -60,6 +64,7 @@ class AuthmanPlugin : AuthmanRuntimeModule {
             server.eventManager.register(context.pluginOwner, downstreamListener)
             listenerRegistered = true
             commandRegistration = context.commands.install(AuthmanCommand(this, logger))
+            scheduleNetworkReport()
         } catch (ex: Throwable) {
             stop()
             throw ex
@@ -110,6 +115,26 @@ class AuthmanPlugin : AuthmanRuntimeModule {
     fun reloadConfigAndReconnect(): Boolean = context.control.reloadBootstrapConfigAndReconnect()
 
     fun client(): AuthmanClient = client
+
+    private fun scheduleNetworkReport(delaySeconds: Long = 0) {
+        schedule(Runnable {
+            try {
+                val response = context.transport.post(
+                    "/api/node/heartbeat",
+                    gson.toJson(mapOf("network" to publicIPDiscovery.report())),
+                )
+                if (!response.ok) {
+                    logger.warn("Authman runtime WAN report failed with HTTP {}", response.statusCode)
+                }
+            } catch (ex: Exception) {
+                logger.warn("Authman runtime WAN report failed", ex)
+            } finally {
+                if (started) {
+                    scheduleNetworkReport(NETWORK_REPORT_INTERVAL_SECONDS)
+                }
+            }
+        }, delaySeconds, TimeUnit.SECONDS)
+    }
 
     private fun applySync(response: com.iroselle.authman.api.HeartbeatResult) {
         response.runtime?.let {
@@ -318,7 +343,8 @@ class AuthmanPlugin : AuthmanRuntimeModule {
     }
 
     companion object {
-        const val VERSION = "0.3.0-dev"
+        const val VERSION = "0.3.1-dev"
+        private const val NETWORK_REPORT_INTERVAL_SECONDS = 60L
     }
 }
 

@@ -16,6 +16,7 @@ import {
   DetailGrid,
   DetailIdentifier,
   DetailSummary,
+  DeploymentLocationFields,
   Dialog,
   EmptyState,
   ErrorState,
@@ -186,6 +187,7 @@ export function DownstreamServerDetailPage() {
   const [passportSearch, setPassportSearch] = useState("");
   const [selectedPassportID, setSelectedPassportID] = useState("");
   const [resourceDialog, setResourceDialog] = useState<{ index: number | null; pack: DownstreamResourcePack } | null>(null);
+  const [resourceDeleteTargets, setResourceDeleteTargets] = useState<DownstreamResourcePack[] | null>(null);
   const [resourceFile, setResourceFile] = useState<File | null>(null);
   const [issuedToken, setIssuedToken] = useState<IssuedToken | null>(null);
   const [input, setInput] = useState<DownstreamServerInput | null>(null);
@@ -273,7 +275,7 @@ export function DownstreamServerDetailPage() {
       void qc.invalidateQueries({ queryKey: ["admin.downstreamServer", id] });
       void qc.invalidateQueries({ queryKey: ["admin.downstreamServers"] });
     },
-    onError: () => toast.danger(t("common.unknown")),
+    onError: (err) => toast.danger(err instanceof ApiError ? tError(err.code) : t("common.unknown")),
   });
   function updateStatus(patch: Partial<Pick<DownstreamServerInput, "enabled" | "visible">>) {
     if (!input) return;
@@ -388,6 +390,7 @@ export function DownstreamServerDetailPage() {
         setInput(toInput(next));
         qc.setQueryData(["admin.downstreamServer.resourcePacks", id], next.routing_config.resource_packs ?? []);
       }
+      setResourceDeleteTargets(null);
       toast.push({ tone: "success", title: t("admin.servers.resources.deleted") });
       void qc.invalidateQueries({ queryKey: ["admin.downstreamServer", id] });
       void qc.invalidateQueries({ queryKey: ["admin.downstreamServer.resourcePacks", id] });
@@ -471,7 +474,7 @@ export function DownstreamServerDetailPage() {
     },
   ];
   const resourcePackColumns: ListColumn<DownstreamResourcePack>[] = [
-    { key: "name", header: t("admin.servers.resources.col.name"), mandatory: true, sortable: true, sortValue: (pack) => pack.name || pack.url || pack.asset?.filename || pack.asset_id, render: (pack) => <strong>{pack.name || pack.url || pack.asset?.filename || pack.asset_id}</strong> },
+    { key: "name", header: t("admin.servers.resources.col.name"), mandatory: true, sortable: true, sortValue: (pack) => pack.name || pack.url || pack.asset?.filename || pack.asset_id, render: (pack) => { const label = pack.name || pack.url || pack.asset?.filename || pack.asset_id || ""; return <strong className="resource-pack-name" title={label}>{label}</strong>; } },
     { key: "source", header: t("admin.servers.resources.col.source"), minWidth: "120px", render: (pack) => <Badge tone={pack.source === "cdn" ? "success" : "neutral"}>{t(`admin.servers.resources.source.${pack.source === "cdn" ? "cdn" : "external"}`)}</Badge> },
     {
       key: "url",
@@ -480,10 +483,14 @@ export function DownstreamServerDetailPage() {
       minWidth: "300px",
       render: (pack) => pack.source === "cdn" ? (
         <span className="resource-pack-file-summary">
-          <span className="resource-pack-file-summary__name mono">{pack.asset?.filename || pack.asset_id || "—"}</span>
+          <span className="resource-pack-file-summary__name mono" title={pack.asset?.filename || pack.asset_id || undefined}>{pack.asset?.filename || pack.asset_id || "—"}</span>
           {pack.asset ? <span className="resource-pack-file-summary__meta">{formatFileSize(pack.asset.size_bytes)} · SHA-1 {pack.asset.sha1.slice(0, 12)}…</span> : null}
         </span>
-      ) : <span className="mono muted-cell">{pack.url}</span>,
+      ) : (
+        <span className="resource-pack-file-summary">
+          <span className="resource-pack-file-summary__name mono muted-cell" title={pack.url}>{pack.url}</span>
+        </span>
+      ),
     },
     { key: "hash", header: "SHA-1", minWidth: "260px", defaultVisible: false, render: (pack) => <span className="mono">{pack.hash || "—"}</span> },
     { key: "prompt", header: t("admin.servers.resources.col.prompt"), minWidth: "220px", defaultVisible: false, render: (pack) => <span>{pack.prompt || "—"}</span> },
@@ -577,6 +584,18 @@ export function DownstreamServerDetailPage() {
                     <Input type="number" min={0} value={Number(cfg.max_protocol_version ?? 0)} onChange={(e) => setConfig({ max_protocol_version: Number(e.target.value) || 0 })} />
                   </Field>
                 </div>
+              </Card>
+
+              <Card title={t("deploymentLocation.server.heading")}>
+                <p className="card-foot-note" style={{ marginTop: 0 }}>
+                  <Icon name="map" size={13} /> {t("deploymentLocation.server.desc")}
+                </p>
+                <DeploymentLocationFields
+                  value={cfg}
+                  onChange={(locationPatch) => setConfig(locationPatch)}
+                  autoHint={t("deploymentLocation.server.autoHint")}
+                  testIdPrefix="server-location"
+                />
               </Card>
 
               <Card title={t("admin.servers.loginPresentation")}>
@@ -746,7 +765,7 @@ export function DownstreamServerDetailPage() {
                   selectable
                   primaryActions={<Button size="sm" variant="primary" icon="plus" onClick={() => { setResourceFile(null); setResourceDialog({ index: null, pack: emptyResourcePack() }); }}>{t("admin.servers.resources.add")}</Button>}
                   selectionActions={(rows) => (
-                    <Button size="sm" variant="danger-soft" icon="trash" loading={deleteResourceMut.isPending} onClick={() => deleteResourceMut.mutate(rows)}>
+                    <Button size="sm" variant="danger-soft" icon="trash" loading={deleteResourceMut.isPending} onClick={() => setResourceDeleteTargets(rows)}>
                       {t("common.delete")}
                     </Button>
                   )}
@@ -934,6 +953,17 @@ export function DownstreamServerDetailPage() {
         confirmLabel={t("common.delete")}
         destructive
         loading={deleteMut.isPending}
+      />
+      <ConfirmDialog
+        open={Boolean(resourceDeleteTargets)}
+        onCancel={() => setResourceDeleteTargets(null)}
+        onConfirm={() => resourceDeleteTargets && deleteResourceMut.mutate(resourceDeleteTargets)}
+        title={t("admin.servers.resources.delete.title")}
+        body={t("admin.servers.resources.delete.desc")}
+        confirmLabel={t("common.delete")}
+        destructive
+        loading={deleteResourceMut.isPending}
+        testId="dialog-delete-resource-packs"
       />
     </PageShell>
   );

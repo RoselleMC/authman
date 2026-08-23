@@ -1,2 +1,351 @@
-/* Animation keyframes are defined inline in components.css (spin, skel, toast-in, dlg-in, ov-in).
- * This file is kept for backward compatibility with existing imports. */
+/* Shared motion layer. All timing, nonlinear easing and spatial choreography
+   lives here so every surface receives the same language without page-level
+   animation code. The signature is: travel a meaningful distance, decelerate
+   past the target, then settle back — the overshoot is written explicitly into
+   the keyframes (per-keyframe easing) so it reads clearly and stays controlled.
+   Entrances (page, dialog, drawer, toast) are expressive one-shots; repeated
+   micro-interactions (hover, press, selection) stay fast so workflows never
+   feel slowed. */
+
+/* ---- Page: rise from below, overshoot, settle. Translate only (no scale) so
+   wide content and the Overview map never blur or trigger horizontal overflow. */
+@keyframes ui-page-enter {
+  0%   { opacity: 0; transform: translateY(34px); animation-timing-function: cubic-bezier(.12, .78, .2, 1); }
+  54%  { opacity: 1; transform: translateY(-10px); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- Secondary panel / tab switch: quicker, shorter travel than a full page,
+   still an unmistakable overshoot. Translate only for the same overflow safety. */
+@keyframes ui-panel-enter {
+  0%   { opacity: 0; transform: translateY(26px); animation-timing-function: cubic-bezier(.12, .78, .2, 1); }
+  56%  { opacity: 1; transform: translateY(-9px); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- Staged assembly for dense dashboard grids: each tile fades and scales in
+   in sequence. Scale/opacity only (no translate) so it layers cleanly over the
+   page's vertical rise instead of compounding it, and reads as calm assembly. */
+@keyframes ui-stagger-in {
+  0%   { opacity: 0; transform: scale(.955); animation-timing-function: cubic-bezier(.16, .84, .24, 1); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* ---- Popovers / menus: drop from the trigger, scale up past target, settle. */
+@keyframes ui-popover-enter {
+  0%   { opacity: 0; transform: translateY(-12px) scale(.9); animation-timing-function: cubic-bezier(.12, .8, .2, 1); }
+  58%  { opacity: 1; transform: translateY(4px) scale(1.035); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-overlay-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ui-overlay-exit { from { opacity: 1; } to { opacity: 0; } }
+
+/* ---- Dialog: the hero. A confident rise from well below plus a scale-in that
+   overshoots and settles. Centered in a padded overlay, so nothing clips. */
+@keyframes ui-dialog-enter {
+  0%   { opacity: 0; transform: translateY(48px) scale(.9); animation-timing-function: cubic-bezier(.12, .82, .2, 1); }
+  56%  { opacity: 1; transform: translateY(-14px) scale(1.025); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-dialog-exit {
+  0%   { opacity: 1; transform: translateY(0) scale(1); animation-timing-function: cubic-bezier(.5, 0, .84, 0); }
+  100% { opacity: 0; transform: translateY(26px) scale(.94); }
+}
+
+/* ---- Selection pop for compact controls: shrink then overshoot larger, settle.
+   The larger scale peak is what makes a selection feel confidently "chosen". */
+@keyframes ui-selection-pop {
+  0%   { transform: scale(.86); animation-timing-function: cubic-bezier(.12, .8, .2, 1); }
+  54%  { transform: scale(1.09); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { transform: scale(1); }
+}
+
+/* ---- Selection slide for wide nav rows: sweep in from the left, overshoot,
+   settle. Overshoot stays within the row's padding so text never clips. */
+@keyframes ui-selection-slide {
+  0%   { opacity: .35; transform: translateX(-12px); animation-timing-function: cubic-bezier(.12, .8, .2, 1); }
+  58%  { opacity: 1; transform: translateX(4px); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+/* ---- Mobile drawer: full-screen, so a positive-X overshoot would overflow.
+   Instead it sweeps the full width from off-canvas left with a hard decelerate,
+   and depth comes from a scale that only ever approaches 1 (never exceeds it). */
+@keyframes ui-drawer-enter {
+  0%   { opacity: .5; transform: translateX(-100%) scale(.985); animation-timing-function: cubic-bezier(.14, .85, .22, 1); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+/* ---- Toast: sweeps in from off the right edge, overshoots left into view,
+   settles. The region clips the off-screen start so no horizontal scrollbar. */
+@keyframes ui-toast-enter {
+  0%   { opacity: 0; transform: translateX(118%) scale(.95); animation-timing-function: cubic-bezier(.12, .82, .2, 1); }
+  62%  { opacity: 1; transform: translateX(-10px) scale(1.02); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes ui-toast-exit {
+  0%   { opacity: 1; transform: translateX(0) scale(1); animation-timing-function: cubic-bezier(.5, 0, .84, 0); }
+  100% { opacity: 0; transform: translateX(120%) scale(.94); }
+}
+
+/* ---- Tooltip / map hover card: rise from the anchor, overshoot, settle. */
+@keyframes ui-tooltip-enter {
+  0%   { opacity: 0; transform: translateY(12px) scale(.9); animation-timing-function: cubic-bezier(.12, .82, .2, 1); }
+  62%  { opacity: 1; transform: translateY(-4px) scale(1.025); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-tooltip-enter-below {
+  0%   { opacity: 0; transform: translateY(-12px) scale(.9); animation-timing-function: cubic-bezier(.12, .82, .2, 1); }
+  62%  { opacity: 1; transform: translateY(4px) scale(1.025); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ===================== Surface bindings ===================== */
+
+.page {
+  animation: ui-page-enter var(--motion-slow) both;
+}
+
+.tab-panel {
+  animation: ui-panel-enter var(--motion-base) both;
+  transform-origin: top center;
+}
+
+/* Dense dashboard grids assemble their tiles in a quick staggered sequence. */
+.stat-grid > *,
+.overview-panels > * {
+  animation: ui-stagger-in var(--motion-base) both;
+}
+.stat-grid > *:nth-child(1), .overview-panels > *:nth-child(1) { animation-delay: 40ms; }
+.stat-grid > *:nth-child(2), .overview-panels > *:nth-child(2) { animation-delay: 100ms; }
+.stat-grid > *:nth-child(3), .overview-panels > *:nth-child(3) { animation-delay: 160ms; }
+.stat-grid > *:nth-child(4), .overview-panels > *:nth-child(4) { animation-delay: 220ms; }
+.stat-grid > *:nth-child(5) { animation-delay: 280ms; }
+.stat-grid > *:nth-child(n + 6) { animation-delay: 320ms; }
+
+.pref-select__menu,
+.select-ui__menu,
+.account-menu__panel,
+.locale-menu,
+.adv-list-vis__menu {
+  animation: ui-popover-enter var(--motion-base) both;
+  transform-origin: top right;
+}
+
+.select-ui__menu {
+  transform-origin: top center;
+}
+
+.overlay {
+  animation: ui-overlay-enter var(--motion-fast) var(--motion-enter) both;
+}
+
+.dialog {
+  animation: ui-dialog-enter var(--motion-slow) both;
+  transform-origin: center center;
+}
+
+.overlay.is-closing {
+  pointer-events: none;
+  animation: ui-overlay-exit 190ms var(--motion-exit) both;
+}
+
+.overlay.is-closing .dialog {
+  animation: ui-dialog-exit 190ms both;
+}
+
+.mobile-nav-overlay {
+  animation: ui-drawer-enter var(--motion-slow) both;
+  transform-origin: left center;
+}
+
+.toast {
+  animation: ui-toast-enter var(--motion-slow) both;
+  transform-origin: right center;
+}
+
+.toast.is-leaving {
+  pointer-events: none;
+  animation: ui-toast-exit 200ms both;
+}
+
+.overview-map__detail {
+  animation: ui-tooltip-enter var(--motion-base) both;
+}
+
+.overview-map__detail.is-below {
+  animation-name: ui-tooltip-enter-below;
+}
+
+/* Compact selected controls pop; wide nav rows sweep in. */
+.tab[aria-selected="true"],
+.segmented__opt[aria-pressed="true"],
+.chip[aria-pressed="true"],
+.iconbtn.is-active,
+.iconbtn[aria-pressed="true"],
+.overview-map__projection[aria-pressed="true"] {
+  animation: ui-selection-pop var(--motion-base) both;
+}
+
+.nav-item.is-active,
+.pnav-link.is-active,
+.mobile-nav-item.is-active {
+  animation: ui-selection-slide var(--motion-base) both;
+}
+
+/* ===================== Hover / press feedback ===================== */
+
+:is(
+  .btn,
+  .iconbtn,
+  .pref-select__trigger,
+  .pref-select__item,
+  .select-ui__trigger,
+  .select-ui__item,
+  .chip,
+  .tab,
+  .segmented__opt,
+  .nav-item,
+  .pnav-link,
+  .mobile-nav-item,
+  .mobile-nav-close,
+  .account-menu__action,
+  .adv-list-vis__opt,
+  .locale-menu-item,
+  .back-link,
+  .overview-row,
+  .overview-map__zoom button
+) {
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity;
+  transition-duration: var(--motion-fast);
+  transition-timing-function: var(--motion-enter);
+}
+
+/* Buttons lift with a touch of spring on the way in; the reverse (pointer-out)
+   uses the calmer base easing so they never dip below rest on leave. */
+:is(.btn, .iconbtn, .mobile-nav-close, .overview-map__zoom button):hover:not(:disabled) {
+  transform: translateY(-2px) scale(1.035);
+  transition-duration: var(--motion-base);
+  transition-timing-function: var(--motion-spring);
+}
+
+:is(.btn, .iconbtn, .mobile-nav-close, .overview-map__zoom button):active:not(:disabled) {
+  transform: translateY(1px) scale(.955);
+  transition-duration: 90ms;
+  transition-timing-function: var(--motion-exit);
+}
+
+:is(.pref-select__item, .select-ui__item, .account-menu__action, .adv-list-vis__opt, .locale-menu-item):hover:not(:disabled) {
+  transform: translateX(4px);
+  transition-timing-function: var(--motion-spring);
+}
+
+:is(.tab, .segmented__opt, .chip, .nav-item, .pnav-link, .mobile-nav-item):hover {
+  transform: translateY(-2px);
+  transition-timing-function: var(--motion-spring);
+}
+
+.back-link svg,
+.overview-row > svg:last-child {
+  transition: transform var(--motion-base) var(--motion-spring);
+}
+
+.back-link:hover svg {
+  transform: translateX(-5px);
+}
+
+.overview-row:hover > svg:last-child {
+  transform: translateX(5px);
+}
+
+/* ===================== Reduced motion ===================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .page,
+  .tab-panel,
+  .stat-grid > *,
+  .overview-panels > *,
+  .pref-select__menu,
+  .select-ui__menu,
+  .account-menu__panel,
+  .locale-menu,
+  .adv-list-vis__menu,
+  .overlay,
+  .overlay.is-closing,
+  .overlay.is-closing .dialog,
+  .dialog,
+  .mobile-nav-overlay,
+  .toast,
+  .toast.is-leaving,
+  .mc-dialog__caret,
+  .overview-map__detail,
+  .overview-map__detail.is-below,
+  .tab[aria-selected="true"],
+  .segmented__opt[aria-pressed="true"],
+  .chip[aria-pressed="true"],
+  .nav-item.is-active,
+  .pnav-link.is-active,
+  .mobile-nav-item.is-active,
+  .iconbtn.is-active,
+  .iconbtn[aria-pressed="true"],
+  .overview-map__projection[aria-pressed="true"] {
+    animation: none !important;
+  }
+
+  :is(
+    .btn,
+    .iconbtn,
+    .pref-select__trigger,
+    .pref-select__item,
+    .select-ui__trigger,
+    .select-ui__item,
+    .chip,
+    .tab,
+    .segmented__opt,
+    .nav-item,
+    .pnav-link,
+    .mobile-nav-item,
+    .mobile-nav-close,
+    .account-menu__action,
+    .adv-list-vis__opt,
+    .locale-menu-item,
+    .back-link,
+    .overview-row,
+    .overview-map__zoom button
+  ):hover,
+  :is(.btn, .iconbtn, .mobile-nav-close, .overview-map__zoom button):active,
+  .back-link:hover svg,
+  .overview-row:hover > svg:last-child {
+    transform: none !important;
+  }
+
+  :is(
+    .btn,
+    .iconbtn,
+    .pref-select__trigger,
+    .pref-select__item,
+    .select-ui__trigger,
+    .select-ui__item,
+    .chip,
+    .tab,
+    .segmented__opt,
+    .nav-item,
+    .pnav-link,
+    .mobile-nav-item,
+    .mobile-nav-close,
+    .account-menu__action,
+    .adv-list-vis__opt,
+    .locale-menu-item,
+    .back-link,
+    .overview-row,
+    .overview-map__zoom button,
+    .back-link svg,
+    .overview-row > svg:last-child
+  ) {
+    transition-duration: .01ms !important;
+  }
+}

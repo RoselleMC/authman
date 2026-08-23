@@ -19,6 +19,7 @@ import (
 	"github.com/RoselleMC/authman/core/internal/node"
 	"github.com/RoselleMC/authman/core/internal/store"
 	"github.com/RoselleMC/authman/core/internal/yggdrasil"
+	"github.com/RoselleMC/authman/internal/publicip"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
@@ -46,26 +47,41 @@ type nodeStore interface {
 }
 
 type Server struct {
-	cfg            config.Config
-	logger         *slog.Logger
-	coreMux        *http.ServeMux
-	externalMux    *http.ServeMux
-	store          store.PlayerStore
-	nodes          nodeStore
-	extensions     *extensions.Registry
-	passwordParams auth.Argon2idParams
-	mojangVerifier *mojang.SessionVerifier
-	webAuthn       *webauthn.WebAuthn
-	ipGeo          *ipGeoResolver
-	ipGeoRefreshMu sync.Mutex
-	ipGeoRefreshQ  chan string
-	ipGeoQueueMu   sync.Mutex
-	ipGeoPending   map[string]ipGeoRefreshJob
-	ipGeoActive    map[string]bool
-	passportLocks  keyedMutex
-	nodeEvents     *nodeEventHub
-	cdnSigningMu   sync.Mutex
-	resourcePackMu sync.Mutex
+	cfg              config.Config
+	logger           *slog.Logger
+	coreMux          *http.ServeMux
+	externalMux      *http.ServeMux
+	store            store.PlayerStore
+	nodes            nodeStore
+	extensions       *extensions.Registry
+	passwordParams   auth.Argon2idParams
+	mojangVerifier   *mojang.SessionVerifier
+	webAuthn         *webauthn.WebAuthn
+	ipGeo            *ipGeoResolver
+	ipGeoRefreshMu   sync.Mutex
+	ipGeoRefreshQ    chan string
+	ipGeoQueueMu     sync.Mutex
+	ipGeoPending     map[string]ipGeoRefreshJob
+	ipGeoActive      map[string]bool
+	passportLocks    keyedMutex
+	nodeEvents       *nodeEventHub
+	overviewEvents   *overviewMapEventHub
+	cdnSigningMu     sync.Mutex
+	resourcePackMu   sync.Mutex
+	nodeObsMu        sync.RWMutex
+	nodeObserved     map[string]nodeObservation
+	overviewCoreMu   sync.Mutex
+	overviewCore     overviewMapCoreObservation
+	overviewEgressIP func(context.Context) string
+}
+
+// nodeObservation keeps both the address seen by Core and the WAN address
+// discovered by the authenticated instance. It is ephemeral and repopulates
+// within one heartbeat interval after a Core restart.
+type nodeObservation struct {
+	ObservedIP string
+	ObservedAt time.Time
+	Network    publicip.Report
 }
 
 // keyedMutex serializes work per string key (e.g. passport id) so concurrent
@@ -110,6 +126,8 @@ func New(options Options) *Server {
 		ipGeoPending:   make(map[string]ipGeoRefreshJob),
 		ipGeoActive:    make(map[string]bool),
 		nodeEvents:     newNodeEventHub(),
+		overviewEvents: newOverviewMapEventHub(),
+		nodeObserved:   make(map[string]nodeObservation),
 	}
 	s.webAuthn = newWebAuthn(options.Config, logger)
 	if s.store == nil {
@@ -297,6 +315,8 @@ func (s *Server) routes() {
 	s.coreMux.HandleFunc("GET /api/admin/session/me", s.handleAdminMe)
 	s.coreMux.HandleFunc("POST /api/admin/session/logout", s.handleAdminLogout)
 	s.coreMux.HandleFunc("GET /api/admin/overview", s.handleAdminOverview)
+	s.coreMux.HandleFunc("GET /api/admin/overview/map", s.handleAdminOverviewMap)
+	s.coreMux.HandleFunc("GET /api/admin/overview/map/events", s.handleAdminOverviewMapEvents)
 	s.coreMux.HandleFunc("GET /api/admin/passports", s.handleAdminPassports)
 	s.coreMux.HandleFunc("POST /api/admin/passports", s.handleAdminCreateOfflinePassport)
 	s.coreMux.HandleFunc("GET /api/admin/passports/{id}", s.handleAdminPassportDetail)

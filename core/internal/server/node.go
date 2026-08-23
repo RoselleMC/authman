@@ -22,6 +22,7 @@ import (
 	"github.com/RoselleMC/authman/core/internal/node"
 	"github.com/RoselleMC/authman/core/internal/store"
 	"github.com/RoselleMC/authman/core/internal/yggdrasil"
+	"github.com/RoselleMC/authman/internal/publicip"
 )
 
 type createNodeRequest struct {
@@ -48,6 +49,7 @@ type nodeHeartbeatRequest struct {
 	CDNStatus           *nodeCDNStatusReport        `json:"cdn_status"`
 	ProtocolPack        *nodeProtocolPackReport     `json:"protocol_pack"`
 	RuntimeModule       *nodeVelocityRuntimeReport  `json:"runtime_module"`
+	Network             *publicip.Report            `json:"network"`
 }
 
 type nodeDownstreamStatusReport struct {
@@ -271,6 +273,12 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 			api.WriteError(w, api.NewError(http.StatusBadRequest, "cdn.config_invalid", err.Error()))
 			return
 		}
+	} else {
+		req.RuntimeConfig, err = normalizeRuntimeDeploymentLocation(req.RuntimeConfig)
+		if err != nil {
+			api.WriteError(w, api.NewError(http.StatusBadRequest, "node.location_invalid", err.Error()))
+			return
+		}
 	}
 	n, err := s.nodes.Update(r.Context(), id, req.Name, req.RuntimeConfig)
 	if err != nil {
@@ -396,6 +404,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 			api.WriteError(w, api.NewError(http.StatusForbidden, "node.revoked", err.Error()))
 			return
 		}
+		s.recordNodeNetworkObservation(node.ID, normalizeClientIPValue(clientIP(r)), req.Network, now)
 		s.recordNodeDownstreamStatus(r.Context(), node, req.Status, now)
 		s.recordCDNNodeStatus(r, node, req.CDNStatus, now)
 		s.recordLimboProtocolStatus(r.Context(), node, req.ProtocolPack, now)
@@ -412,6 +421,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, api.NewError(http.StatusUnauthorized, "node.unauthorized", "invalid node token"))
 		return
 	}
+	s.recordNodeNetworkObservation(node.ID, normalizeClientIPValue(clientIP(r)), req.Network, now)
 	if hasBody {
 		s.recordNodeDownstreamStatus(r.Context(), node, req.Status, now)
 		s.recordCDNNodeStatus(r, node, req.CDNStatus, now)
@@ -1187,10 +1197,11 @@ func (s *Server) handleNodeResolvePortalTarget(w http.ResponseWriter, r *http.Re
 	server, target, apiErr := s.resolveDownstreamTarget(r.Context(), n, req.ServerID, req.Slug, req.RequestedHost)
 	if apiErr != nil {
 		s.auditWithClientIP(r, req.RemoteIP, audit.ActorNode, n.ID, audit.TargetDownstreamServer, strings.TrimSpace(req.ServerID), "portal.target.resolve_failure", map[string]any{
-			"slug":           req.Slug,
-			"requested_host": req.RequestedHost,
-			"remote_ip":      req.RemoteIP,
-			"reason":         apiErr.Message,
+			"slug":             req.Slug,
+			"requested_host":   req.RequestedHost,
+			"remote_ip":        req.RemoteIP,
+			"protocol_version": req.ProtocolVersion,
+			"reason":           apiErr.Message,
 		})
 		api.WriteError(w, apiErr)
 		return
@@ -1206,14 +1217,19 @@ func (s *Server) handleNodeResolvePortalTarget(w http.ResponseWriter, r *http.Re
 		api.WriteError(w, apiErr)
 		return
 	}
-	s.auditWithClientIP(r, req.RemoteIP, audit.ActorNode, n.ID, audit.TargetDownstreamServer, server.ID, "portal.target.resolve", map[string]any{
-		"slug":           server.Slug,
-		"requested_host": req.RequestedHost,
-		"remote_ip":      req.RemoteIP,
-		"target_host":    target.TransferHost,
-		"target_port":    target.TransferPort,
-		"protocol":       req.ProtocolVersion,
-	})
+	auditDetails := map[string]any{
+		"slug":             server.Slug,
+		"requested_host":   req.RequestedHost,
+		"remote_ip":        req.RemoteIP,
+		"target_host":      target.TransferHost,
+		"target_port":      target.TransferPort,
+		"protocol_version": req.ProtocolVersion,
+	}
+	if req.ProtocolVersion == 0 {
+		auditDetails["outcome"] = "neutral"
+		auditDetails["purpose"] = "metadata"
+	}
+	s.auditWithClientIP(r, req.RemoteIP, audit.ActorNode, n.ID, audit.TargetDownstreamServer, server.ID, "portal.target.resolve", auditDetails)
 	data := map[string]any{
 		"server":          s.downstreamServerData(r.Context(), server),
 		"target":          s.downstreamTargetData(r.Context(), server, target),
@@ -2332,6 +2348,13 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 	if server, err := s.store.GetDownstreamServer(ctx, serverID); err == nil {
 		serverLabel = server.DisplayName
 	}
+	runtimeConfig := s.nodeRuntimeConfig(ctx, n)
+	observation, _ := s.nodeNetworkObservation(n.ID)
+	effectiveIP, effectiveIPSource := s.effectiveNodeIP(ctx, n.ID)
+	var wanIPCheckedAt any
+	if !observation.Network.CheckedAt.IsZero() {
+		wanIPCheckedAt = observation.Network.CheckedAt
+	}
 	data := map[string]any{
 		"id":                   n.ID,
 		"name":                 n.Name,
@@ -2339,7 +2362,7 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 		"mode":                 node.NormalizeKind(n.Mode),
 		"server_id":            serverID,
 		"server_label":         serverLabel,
-		"runtime_config":       s.nodeRuntimeConfig(ctx, n),
+		"runtime_config":       runtimeConfig,
 		"status":               nodeStatus(n),
 		"token_fingerprint":    n.TokenFingerprint,
 		"instance_fingerprint": n.InstanceFingerprint,
@@ -2349,6 +2372,14 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 		"created_at":           n.CreatedAt,
 		"last_seen_at":         n.LastHeartbeatAt,
 		"last_heartbeat_at":    n.LastHeartbeatAt,
+		"observed_ip":          observation.ObservedIP,
+		"reported_wan_ip":      observation.Network.WANIP,
+		"wan_ip_checked_at":    wanIPCheckedAt,
+		"wan_ip_source_count":  observation.Network.SourceCount,
+		"wan_ip_consensus":     observation.Network.ConsensusCount,
+		"wan_ip_error":         emptyStringNil(observation.Network.LastError),
+		"effective_ip":         effectiveIP,
+		"effective_ip_source":  effectiveIPSource,
 	}
 	if node.IsLimboPortal(n.Mode) {
 		data["protocol_pack"] = s.limboProtocolPackData(ctx, n.ID)
@@ -2356,6 +2387,11 @@ func (s *Server) nodeData(ctx context.Context, n node.Node) map[string]any {
 		data["runtime_module"] = s.velocityRuntimeNodeData(ctx, n.ID)
 	} else if node.IsCDN(n.Mode) {
 		data["cdn_status"] = s.cdnNodeStatusData(ctx, n)
+	}
+	if !node.IsCDN(n.Mode) {
+		detected := s.lookupLocalIPGeo(effectiveIP)
+		data["detected_geo"] = ipGeoData(detected)
+		data["geo"] = ipGeoData(effectiveDeploymentLocationGeo(runtimeConfig, detected))
 	}
 	return data
 }
@@ -2382,6 +2418,8 @@ func (s *Server) nodeRuntimeConfig(ctx context.Context, n node.Node) map[string]
 		"transfer_cookie_key":             "authman:transfer_grant",
 		"email_verification_mode":         "disabled",
 	}
+	copyDeploymentLocationConfig(base, defaultDeploymentLocationConfig())
+	mergeRuntimeConfig(base, n.RuntimeConfig, deploymentLocationConfigKeys)
 	if kind == "downstream_velocity" {
 		base["downstream_initial_server"] = ""
 		base["downstream_holding_server"] = ""

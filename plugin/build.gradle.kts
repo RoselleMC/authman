@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "com.iroselle.authman"
-version = "0.3.0-dev"
+version = "0.3.1-dev"
 
 val velocityApi = "com.velocitypowered:velocity-api:3.4.0"
 val runtimeSourceSet = sourceSets.create("runtime")

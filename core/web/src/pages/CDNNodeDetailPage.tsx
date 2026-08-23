@@ -17,6 +17,7 @@ import {
   DetailGrid,
   DetailIdentifier,
   DetailSummary,
+  DeploymentLocationFields,
   Dialog,
   EmptyState,
   ErrorState,
@@ -147,8 +148,8 @@ export function CDNNodeDetailPage() {
         <DetailAside>
           <DetailSummary title={node.name} icon="globe" titleMeta={<Badge tone={status.ready ? "success" : status.heartbeat_fresh ? "warning" : "neutral"} dot>{t(status.ready ? "admin.cdn.ready" : "admin.cdn.notReady")}</Badge>}>
             <DetailIdentifier label={t("admin.cdn.node.internalId")} value={node.id} />
-            <DetailIdentifier label={t("admin.cdn.node.observedIp")} value={status.observed_ip}>
-              <IPLocation ip={status.observed_ip} geo={status.geo} compact />
+            <DetailIdentifier label={t("deploymentLocation.effective")} value={status.effective_ip || status.observed_ip}>
+              <IPLocation ip={status.effective_ip || status.observed_ip} geo={status.geo} compact />
             </DetailIdentifier>
           </DetailSummary>
           <DetailActions title={t("common.actions")}>
@@ -179,7 +180,21 @@ export function CDNNodeDetailPage() {
             <SettingsStack>
               <Card title={t("admin.cdn.node.health")} actions={<Badge tone={status.reachable ? "success" : "danger"} dot>{t(status.reachable ? "admin.cdn.node.reachable" : "admin.cdn.node.unreachable")}</Badge>}>
                 <ConfigGrid>
-                  <ConfigRow k={t("admin.cdn.node.location")} v={<IPLocation ip={status.observed_ip} geo={status.geo} />} />
+                  <ConfigRow k={t("deploymentLocation.observed")} v={<code className="mono">{status.connection_ip || "—"}</code>} />
+                  <ConfigRow k={t("deploymentLocation.reportedWan")} v={<IPLocation ip={status.reported_wan_ip} geo={status.effective_ip_source === "instance" ? status.detected_geo : null} />} />
+                  <ConfigRow
+                    k={t("deploymentLocation.effective")}
+                    v={(
+                      <span className="row-actions">
+                        <IPLocation ip={status.effective_ip || status.observed_ip} geo={status.geo} />
+                        {status.effective_ip_source ? (
+                          <Badge tone={status.effective_ip_source === "core" ? "warning" : "neutral"}>
+                            {t(`deploymentLocation.source.${status.effective_ip_source}`)}
+                          </Badge>
+                        ) : null}
+                      </span>
+                    )}
+                  />
                   <ConfigRow k={t("admin.cdn.node.manifest")} v={status.manifest_current ? t("admin.cdn.node.synced") : t("admin.cdn.node.pending")} ok={status.manifest_current} />
                   <ConfigRow k={t("admin.cdn.node.cache")} v={`${status.cached_assets} · ${formatBytes(status.cached_bytes)}`} />
                   <ConfigRow k={t("admin.cdn.node.active")} v={String(status.active_transfers)} />
@@ -188,6 +203,7 @@ export function CDNNodeDetailPage() {
                   <ConfigRow k={t("admin.cdn.node.probeLatency")} v={status.last_probe_at ? `${status.probe_latency_millis} ms · ${formatRelativeTime(status.last_probe_at)}` : "—"} />
                   <ConfigRow k={t("admin.cdn.node.lastSync")} v={status.last_sync_at ? formatAbsTime(status.last_sync_at) : "—"} />
                 </ConfigGrid>
+                {status.wan_ip_error ? <p className="card-foot-note">{status.wan_ip_error}</p> : null}
                 {status.last_sync_error || status.probe_error ? <p className="protocol-pack-error">{status.last_sync_error || status.probe_error}</p> : null}
               </Card>
 
@@ -210,23 +226,16 @@ export function CDNNodeDetailPage() {
               </Card>
 
               <Card title={t("admin.cdn.node.geography")}>
-                <div className="settings-form-grid">
-                  <Field label={t("admin.cdn.node.locationMode")}>
-                    <Select value={runtime.location_mode || "auto"} onChange={(value) => patchRuntime("location_mode", value)} options={[{ value: "auto", label: t("admin.cdn.node.location.auto") }, { value: "manual", label: t("admin.cdn.node.location.manual") }]} />
-                  </Field>
+                <DeploymentLocationFields
+                  value={runtime}
+                  onChange={(locationPatch) => setForm((current) => current ? { ...current, runtime: { ...current.runtime, ...locationPatch } } : current)}
+                  autoHint={t("deploymentLocation.cdn.autoHint")}
+                  testIdPrefix="cdn-location"
+                />
+                <div className="settings-form-grid" style={{ marginTop: 16 }}>
                   <Field label={t("admin.cdn.node.scope")}>
                     <Select value={runtime.scope_level || "global"} onChange={(value) => patchRuntime("scope_level", value)} options={[{ value: "global", label: t("admin.cdn.node.scope.global") }, { value: "country", label: t("admin.cdn.node.scope.country") }, { value: "region", label: t("admin.cdn.node.scope.region") }, { value: "city", label: t("admin.cdn.node.scope.city") }]} />
                   </Field>
-                  {runtime.location_mode === "manual" ? (
-                    <>
-                      <Field label={t("admin.cdn.node.countryCode")}><Input value={runtime.location_country_code || ""} onChange={(event) => patchRuntime("location_country_code", event.target.value.toUpperCase())} maxLength={2} mono /></Field>
-                      <Field label={t("admin.cdn.node.country")}><Input value={runtime.location_country || ""} onChange={(event) => patchRuntime("location_country", event.target.value)} /></Field>
-                      <Field label={t("admin.cdn.node.region")}><Input value={runtime.location_region || ""} onChange={(event) => patchRuntime("location_region", event.target.value)} /></Field>
-                      <Field label={t("admin.cdn.node.city")}><Input value={runtime.location_city || ""} onChange={(event) => patchRuntime("location_city", event.target.value)} /></Field>
-                      <Field label={t("admin.cdn.node.latitude")}><Input type="number" min={-90} max={90} step="any" value={runtime.location_latitude ?? ""} onChange={(event) => patchRuntime("location_latitude", nullableNumber(event.target.value))} /></Field>
-                      <Field label={t("admin.cdn.node.longitude")}><Input type="number" min={-180} max={180} step="any" value={runtime.location_longitude ?? ""} onChange={(event) => patchRuntime("location_longitude", nullableNumber(event.target.value))} /></Field>
-                    </>
-                  ) : null}
                   {runtime.scope_level !== "global" ? <Field label={t("admin.cdn.node.scopeCountry")} hint={t("admin.cdn.node.scopeCountry.hint")}><Input value={runtime.scope_country_code || ""} onChange={(event) => patchRuntime("scope_country_code", event.target.value.toUpperCase())} maxLength={2} mono /></Field> : null}
                   {runtime.scope_level === "region" || runtime.scope_level === "city" ? <Field label={t("admin.cdn.node.scopeRegion")}><Input value={runtime.scope_region || ""} onChange={(event) => patchRuntime("scope_region", event.target.value)} /></Field> : null}
                   {runtime.scope_level === "city" ? <Field label={t("admin.cdn.node.scopeCity")}><Input value={runtime.scope_city || ""} onChange={(event) => patchRuntime("scope_city", event.target.value)} /></Field> : null}
@@ -261,12 +270,6 @@ function toForm(node: CDNNode): CDNNodeForm {
 function numberValue(value: string, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-function nullableNumber(value: string): number | null {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function formatBytes(value: number): string {

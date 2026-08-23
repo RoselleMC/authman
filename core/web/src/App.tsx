@@ -3,6 +3,7 @@ import { useSession } from "./auth/SessionContext";
 import { CoreShell } from "./layout/CoreShell";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { OverviewMapPage } from "./pages/OverviewMapPage";
 import { PassportsPage } from "./pages/PassportsPage";
 import { PassportDetailPage } from "./pages/PassportDetailPage";
 import { ProfilesPage } from "./pages/ProfilesPage";
@@ -58,6 +59,7 @@ export function App() {
         }
       >
         <Route index element={<OverviewPage />} />
+        <Route path="/overview/map" element={<OverviewMapPage />} />
         <Route path="/passports" element={<PassportsPage />} />
         <Route path="/passports/:id" element={<PassportDetailPage />} />
         <Route path="/profiles" element={<ProfilesPage />} />

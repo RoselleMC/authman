@@ -52,9 +52,37 @@ export function IPLocation({ ip, geo, compact = false, onRefresh, refreshing = f
     </span>
   );
   const label = refreshLabel ?? t("geo.refresh.action");
+  // Dense contexts (compact table cells) keep the flag doubling as the refresh
+  // trigger to preserve row density. Roomier contexts render an explicit,
+  // discoverable refresh control so the flag stays a pure country indicator.
+  const compactRefresh = compact && Boolean(onRefresh);
   return (
     <span className="ip-location" title={title}>
-      {onRefresh ? (
+      {compactRefresh ? (
+        <button
+          type="button"
+          className="ip-location__refresh ip-location__refresh--flag"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRefresh?.();
+          }}
+          disabled={refreshing}
+          aria-label={label}
+          title={label}
+          aria-busy={refreshing}
+          data-testid="ip-location-refresh"
+        >
+          {flag}
+        </button>
+      ) : countryCode || localNetwork || onRefresh ? (
+        flag
+      ) : null}
+      <span className="ip-location__main">
+        <code className="mono">{displayIP}</code>
+        {!compact ? <span className="ip-location__place">{location}</span> : null}
+        {network ? <span className="ip-location__network">{network}</span> : null}
+      </span>
+      {onRefresh && !compact ? (
         <button
           type="button"
           className="ip-location__refresh"
@@ -68,14 +96,9 @@ export function IPLocation({ ip, geo, compact = false, onRefresh, refreshing = f
           aria-busy={refreshing}
           data-testid="ip-location-refresh"
         >
-          {flag}
+          <Icon name="refresh" size={14} />
         </button>
-      ) : countryCode ? flag : null}
-      <span className="ip-location__main">
-        <code className="mono">{displayIP}</code>
-        {!compact ? <span className="ip-location__place">{location}</span> : null}
-        {network ? <span className="ip-location__network">{network}</span> : null}
-      </span>
+      ) : null}
     </span>
   );
 }

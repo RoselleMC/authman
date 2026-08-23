@@ -44,6 +44,12 @@ type ipGeoCandidate struct {
 	longitude   string
 }
 
+type resolvedIPGeoCandidate struct {
+	source    store.IPGeoSource
+	candidate ipGeoCandidate
+	order     int
+}
+
 func openIPGeoDatabaseReader(source store.IPGeoSource, filename string) (database ipGeoDatabaseReader, err error) {
 	var reader format.Reader
 	defer func() {
@@ -85,12 +91,7 @@ func (r *ipGeoResolver) lookupLocal(ip net.IP) ipGeoLookupResult {
 		return ipGeoLookupResult{}
 	}
 
-	type resolvedCandidate struct {
-		source    store.IPGeoSource
-		candidate ipGeoCandidate
-		order     int
-	}
-	resolved := make([]resolvedCandidate, 0, len(r.readers))
+	resolved := make([]resolvedIPGeoCandidate, 0, len(r.readers))
 	evidence := make([]ipGeoLookupEvidence, 0, len(r.readers))
 	for index, database := range r.readers {
 		item := ipGeoLookupEvidence{
@@ -115,7 +116,7 @@ func (r *ipGeoResolver) lookupLocal(ip net.IP) ipGeoLookupResult {
 		item.Status = "hit"
 		item.Geo = candidate.geo(ip.String())
 		evidence = append(evidence, item)
-		resolved = append(resolved, resolvedCandidate{source: database.source, candidate: candidate, order: index})
+		resolved = append(resolved, resolvedIPGeoCandidate{source: database.source, candidate: candidate, order: index})
 	}
 
 	if len(resolved) == 0 {
@@ -187,13 +188,126 @@ func (r *ipGeoResolver) lookupLocal(ip net.IP) ipGeoLookupResult {
 		cityZH:      vote(func(value ipGeoCandidate) string { return value.cityZH }),
 		isp:         vote(func(value ipGeoCandidate) string { return value.isp }),
 		asn:         vote(func(value ipGeoCandidate) string { return value.asn }),
-		latitude:    vote(func(value ipGeoCandidate) string { return value.latitude }),
-		longitude:   vote(func(value ipGeoCandidate) string { return value.longitude }),
 	}
+	candidate.latitude, candidate.longitude = selectIPGeoCoordinates(resolved, candidate)
 	if candidate.empty() {
 		return ipGeoLookupResult{Evidence: evidence}
 	}
 	return ipGeoLookupResult{Geo: candidate.geo(ip.String()), Provider: "local_database", Evidence: evidence}
+}
+
+func selectIPGeoCoordinates(resolved []resolvedIPGeoCandidate, consensus ipGeoCandidate) (string, string) {
+	type coordinateChoice struct {
+		latitude    string
+		longitude   string
+		match       int
+		specificity int
+		weight      int
+		order       int
+	}
+	better := func(candidate coordinateChoice, current coordinateChoice, found bool) bool {
+		return !found ||
+			candidate.match > current.match ||
+			(candidate.match == current.match && candidate.specificity > current.specificity) ||
+			(candidate.match == current.match && candidate.specificity == current.specificity && candidate.weight > current.weight) ||
+			(candidate.match == current.match && candidate.specificity == current.specificity && candidate.weight == current.weight && candidate.order < current.order)
+	}
+
+	// Mirrors of the same database family are transport alternatives, not
+	// independent votes. Keep one coherent coordinate pair per family.
+	families := make(map[string]coordinateChoice)
+	for _, item := range resolved {
+		if coordinateValue(item.candidate.latitude, -90, 90) == nil ||
+			coordinateValue(item.candidate.longitude, -180, 180) == nil {
+			continue
+		}
+		weight := item.source.Weight
+		if weight <= 0 {
+			weight = 1
+		}
+		choice := coordinateChoice{
+			latitude:    item.candidate.latitude,
+			longitude:   item.candidate.longitude,
+			match:       ipGeoLocationMatch(item.candidate, consensus),
+			specificity: ipGeoLocationSpecificity(item.candidate),
+			weight:      weight,
+			order:       item.order,
+		}
+		family := sourceDataFamily(item.source)
+		current, found := families[family]
+		if better(choice, current, found) {
+			families[family] = choice
+		}
+	}
+
+	var winner coordinateChoice
+	found := false
+	for _, choice := range families {
+		if better(choice, winner, found) {
+			winner = choice
+			found = true
+		}
+	}
+	if !found {
+		return "", ""
+	}
+	return winner.latitude, winner.longitude
+}
+
+func ipGeoLocationMatch(candidate ipGeoCandidate, consensus ipGeoCandidate) int {
+	if ipGeoNamesMatch(
+		[]string{candidate.cityEN, candidate.cityZH},
+		[]string{consensus.cityEN, consensus.cityZH},
+	) {
+		return 3
+	}
+	if ipGeoNamesMatch(
+		[]string{candidate.regionEN, candidate.regionZH},
+		[]string{consensus.regionEN, consensus.regionZH},
+	) {
+		return 2
+	}
+	if candidate.countryCode != "" && consensus.countryCode != "" {
+		if strings.EqualFold(candidate.countryCode, consensus.countryCode) {
+			return 1
+		}
+		return 0
+	}
+	if ipGeoNamesMatch(
+		[]string{candidate.countryEN, candidate.countryZH},
+		[]string{consensus.countryEN, consensus.countryZH},
+	) {
+		return 1
+	}
+	return 0
+}
+
+func ipGeoNamesMatch(left []string, right []string) bool {
+	for _, leftValue := range left {
+		leftValue = strings.ToLower(strings.TrimSpace(leftValue))
+		if leftValue == "" {
+			continue
+		}
+		for _, rightValue := range right {
+			if leftValue == strings.ToLower(strings.TrimSpace(rightValue)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ipGeoLocationSpecificity(candidate ipGeoCandidate) int {
+	switch {
+	case candidate.cityEN != "" || candidate.cityZH != "":
+		return 3
+	case candidate.regionEN != "" || candidate.regionZH != "":
+		return 2
+	case candidate.countryCode != "" || candidate.countryEN != "" || candidate.countryZH != "":
+		return 1
+	default:
+		return 0
+	}
 }
 
 func safeIPGeoFind(reader format.Reader, ip net.IP) (info *ipsmodel.IPInfo, err error) {

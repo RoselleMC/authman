@@ -8,13 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/RoselleMC/authman/core/internal/identity"
+	"github.com/RoselleMC/authman/internal/publicip"
 )
 
 type ipGeoLookupEvidence struct {
@@ -516,38 +516,8 @@ func (r *ipAPIResponse) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-var nonPublicIPPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001:2::/48"),
-	netip.MustParsePrefix("2001:10::/28"),
-	netip.MustParsePrefix("2001:20::/28"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-
 func publicIP(raw string) bool {
-	address, err := netip.ParseAddr(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	address = address.Unmap()
-	if !address.IsGlobalUnicast() || address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() {
-		return false
-	}
-	for _, prefix := range nonPublicIPPrefixes {
-		if prefix.Contains(address) {
-			return false
-		}
-	}
-	return true
+	return publicip.IsPublic(raw)
 }
 
 func localNetworkGeo(ip string) *identity.IPGeo {

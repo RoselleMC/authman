@@ -294,6 +294,16 @@ export interface SafeVelocityNode {
   velocity_version: string;
   created_at: string | null;
   protocol_pack: SafeLimboProtocolPackState | null;
+  observed_ip: string;
+  reported_wan_ip: string;
+  wan_ip_checked_at: string | null;
+  wan_ip_source_count: number;
+  wan_ip_consensus: number;
+  wan_ip_error: string;
+  effective_ip: string;
+  effective_ip_source: "observed" | "instance" | "core" | "";
+  geo: IPGeo | null;
+  detected_geo: IPGeo | null;
 }
 
 export interface SafeLimboProtocolPackMetadata {
@@ -364,6 +374,16 @@ export function coerceVelocityNode(raw: unknown): SafeVelocityNode {
     velocity_version: asString(r.velocity_version, ""),
     created_at: typeof r.created_at === "string" ? r.created_at : null,
     protocol_pack: coerceLimboProtocolPackState(r.protocol_pack),
+    observed_ip: asString(r.observed_ip, ""),
+    reported_wan_ip: asString(r.reported_wan_ip, ""),
+    wan_ip_checked_at: typeof r.wan_ip_checked_at === "string" ? r.wan_ip_checked_at : null,
+    wan_ip_source_count: asNumber(r.wan_ip_source_count, 0),
+    wan_ip_consensus: asNumber(r.wan_ip_consensus, 0),
+    wan_ip_error: asString(r.wan_ip_error, ""),
+    effective_ip: asString(r.effective_ip, ""),
+    effective_ip_source: mapEnum(r.effective_ip_source, ["observed", "instance", "core", ""] as const, ""),
+    geo: coerceIPGeo(r.geo),
+    detected_geo: coerceIPGeo(r.detected_geo),
   };
 }
 

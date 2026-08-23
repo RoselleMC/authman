@@ -249,7 +249,7 @@ overworld, nether, or end.
 ## Current Protocol State
 
 The current play-state adapters support Minecraft Java protocol `47`
-(`1.8.8`) through protocol `775` (`26.1.2`) for the release protocol lines
+(`1.8.8`) through protocol `776` (`26.2`) for the release protocol lines
 present in the generated version index:
 
 - offline-mode login success;
@@ -270,6 +270,9 @@ present in the generated version index:
   registry/tag data for configuration validation. Its chunk section storage uses
   the newer fixed paletted long-array shape, while block-state IDs still reuse
   the protocol 774 translator until a newer block state table is available.
+  Protocol 776 reuses those packet/chunk layouts, adds the 26.2 login metrics
+  session UUID and play-login online-mode fields, and carries dedicated 26.2
+  registry data.
 
 Newer protocol lines are intentionally still rejected during login until their
 generated serializers are implemented. Server-list status/ping works through the

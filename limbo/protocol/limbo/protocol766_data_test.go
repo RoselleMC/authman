@@ -2,6 +2,7 @@ package limbo
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/RoselleMC/authman/limbo"
@@ -25,36 +26,40 @@ func TestEndDimensionProfileEnablesEnderDragonFight(t *testing.T) {
 	}
 }
 
-func TestProtocol775DefaultWorldChunkContainsSpawnBedrock(t *testing.T) {
+func TestProtocols775And776DefaultWorldChunkContainsSpawnBedrock(t *testing.T) {
 	protocols, err := DefaultModernProtocols()
 	if err != nil {
 		t.Fatalf("load modern protocols: %v", err)
 	}
-	cfg, ok := protocols.configFor(protocol775)
-	if !ok {
-		t.Fatalf("missing protocol 775 config")
-	}
-	if !cfg.chunkFixedPalettedStorage {
-		t.Fatalf("protocol 775 chunkFixedPalettedStorage = false")
-	}
-	if cfg.chunkSectionFluidCount {
-		t.Fatalf("protocol 775 chunkSectionFluidCount = true")
-	}
+	for _, protocol := range []int32{protocol775, protocol776} {
+		t.Run(fmt.Sprintf("protocol_%d", protocol), func(t *testing.T) {
+			cfg, ok := protocols.configFor(protocol)
+			if !ok {
+				t.Fatalf("missing protocol %d config", protocol)
+			}
+			if !cfg.chunkFixedPalettedStorage {
+				t.Fatalf("protocol %d chunkFixedPalettedStorage = false", protocol)
+			}
+			if cfg.chunkSectionFluidCount {
+				t.Fatalf("protocol %d chunkSectionFluidCount = true", protocol)
+			}
 
-	world := limbgo.DefaultWorld("default")
-	chunk, ok := world.Chunk(0, 0)
-	if !ok {
-		t.Fatalf("default world missing chunk 0,0")
-	}
-	var packet bytes.Buffer
-	_ = wire.WriteInt(&packet, 0)
-	_ = wire.WriteInt(&packet, 0)
-	writeHeightmapsArrayModern(&packet)
-	chunkData := encodeChunkDataModern(world, chunk, cfg)
-	_ = wire.WriteVarInt(&packet, int32(len(chunkData)))
-	packet.Write(chunkData)
-	_ = wire.WriteVarInt(&packet, 0)
+			world := limbgo.DefaultWorld("default")
+			chunk, ok := world.Chunk(0, 0)
+			if !ok {
+				t.Fatalf("default world missing chunk 0,0")
+			}
+			var packet bytes.Buffer
+			_ = wire.WriteInt(&packet, 0)
+			_ = wire.WriteInt(&packet, 0)
+			writeHeightmapsArrayModern(&packet)
+			chunkData := encodeChunkDataModern(world, chunk, cfg)
+			_ = wire.WriteVarInt(&packet, int32(len(chunkData)))
+			packet.Write(chunkData)
+			_ = wire.WriteVarInt(&packet, 0)
 
-	want := blockStateForProtocol(cfg.dataProtocolID(), world.BlockPalette(), 1)
-	assertChunkBlockModern(t, packet.Bytes(), true, false, false, true, int(limbgo.DefaultBedrockY/16), 0, want)
+			want := blockStateForProtocol(cfg.dataProtocolID(), world.BlockPalette(), 1)
+			assertChunkBlockModern(t, packet.Bytes(), true, false, false, true, int(limbgo.DefaultBedrockY/16), 0, want)
+		})
+	}
 }

@@ -9,6 +9,14 @@ var releaseOverrides = []Version{
 		HasProtocol:      true,
 		HasLoginPacket:   true,
 	},
+	{
+		MinecraftVersion: "26.2",
+		Protocol:         776,
+		MajorVersion:     "26.2",
+		ReleaseType:      "release",
+		HasProtocol:      true,
+		HasLoginPacket:   true,
+	},
 }
 
 func init() {

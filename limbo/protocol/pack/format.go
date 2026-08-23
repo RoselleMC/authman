@@ -37,11 +37,13 @@ type Layout struct {
 	PreConfigurationPortalCooldown bool   `json:"pre_configuration_portal_cooldown,omitempty"`
 	PositionDismountVehicle        bool   `json:"position_dismount_vehicle,omitempty"`
 	LoginSuccessNoProperties       bool   `json:"login_success_no_properties,omitempty"`
+	LoginSuccessSessionID          bool   `json:"login_success_session_id,omitempty"`
 	StrictErrorHandling            bool   `json:"strict_error_handling,omitempty"`
 	RegistryCodecNBT               bool   `json:"registry_codec_nbt,omitempty"`
 	LegacyPlayLogin                bool   `json:"legacy_play_login,omitempty"`
 	PositionV2                     bool   `json:"position_v2,omitempty"`
 	SpawnInfoSeaLevel              bool   `json:"spawn_info_sea_level,omitempty"`
+	PlayLoginOnlineMode            bool   `json:"play_login_online_mode,omitempty"`
 	PositionFlagsU32               bool   `json:"position_flags_u32,omitempty"`
 	ChunkHeightmapArray            bool   `json:"chunk_heightmap_array,omitempty"`
 	ChunkHeightmapFullNBT          bool   `json:"chunk_heightmap_full_nbt,omitempty"`

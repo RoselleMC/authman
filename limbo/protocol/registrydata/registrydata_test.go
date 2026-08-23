@@ -6,7 +6,7 @@ import (
 )
 
 func TestRegistriesIncludeModernBaselineEntries(t *testing.T) {
-	for _, protocol := range []int32{766, 767, 768, 769, 770, 771, 772, 773, 774, 775} {
+	for _, protocol := range []int32{766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776} {
 		registries, ok := Registries(protocol)
 		if !ok {
 			t.Fatalf("protocol %d has no generated registries", protocol)
@@ -84,6 +84,53 @@ func TestProtocols771To773IncludeCompleteVanillaConfigurationData(t *testing.T) 
 	}
 }
 
+func TestProtocol776IncludesCompleteVanillaConfigurationData(t *testing.T) {
+	registries, ok := Registries(776)
+	if !ok {
+		t.Fatalf("protocol 776 has no generated registries")
+	}
+	registrySizes := make(map[string]int, len(registries))
+	for _, registry := range registries {
+		registrySizes[registry.ID] = len(registry.Entries)
+	}
+	for _, registryID := range []string{
+		"minecraft:sulfur_cube_archetype",
+		"minecraft:timeline",
+		"minecraft:world_clock",
+	} {
+		if registrySizes[registryID] == 0 {
+			t.Fatalf("protocol 776 missing non-empty vanilla registry %s", registryID)
+		}
+	}
+
+	tags, ok := Tags(776)
+	if !ok {
+		t.Fatalf("protocol 776 has no generated tags")
+	}
+	tagCount := 0
+	for _, registry := range tags {
+		tagCount += len(registry.Tags)
+	}
+	if len(tags) < 15 || tagCount < 650 {
+		t.Fatalf("protocol 776 has incomplete vanilla tags: %d registries, %d tags", len(tags), tagCount)
+	}
+	if len(tagValuesForRegistry(t, 776, "minecraft:block", "minecraft:infiniburn_overworld")) == 0 {
+		t.Fatalf("protocol 776 minecraft:block/minecraft:infiniburn_overworld tag is empty")
+	}
+	if len(tagValuesForRegistry(t, 776, "minecraft:entity_type", "minecraft:sensitive_to_bane_of_arthropods")) == 0 {
+		t.Fatalf("protocol 776 minecraft:entity_type/minecraft:sensitive_to_bane_of_arthropods tag is empty")
+	}
+	for _, entry := range entriesForRegistry(t, 776, "minecraft:enchantment") {
+		if entry.Key == "minecraft:bane_of_arthropods" {
+			if !bytes.Contains(entry.Value, []byte("minecraft:entity_type")) {
+				t.Fatalf("protocol 776 bane_of_arthropods uses the pre-26.2 entity predicate shape")
+			}
+			return
+		}
+	}
+	t.Fatalf("protocol 776 missing bane_of_arthropods enchantment")
+}
+
 func TestEmbeddedZipLoadsProtocolRegistryFiles(t *testing.T) {
 	data, err := LoadZipBytes(embeddedZip)
 	if err != nil {
@@ -103,6 +150,12 @@ func TestEmbeddedZipLoadsProtocolRegistryFiles(t *testing.T) {
 	}
 	if _, ok := data.Tags(775); !ok {
 		t.Fatalf("embedded registry zip missing protocol 775 tags")
+	}
+	if _, ok := data.Registries(776); !ok {
+		t.Fatalf("embedded registry zip missing protocol 776 registries")
+	}
+	if _, ok := data.Tags(776); !ok {
+		t.Fatalf("embedded registry zip missing protocol 776 tags")
 	}
 }
 

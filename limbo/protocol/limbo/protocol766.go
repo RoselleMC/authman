@@ -12,6 +12,7 @@ import (
 	"github.com/RoselleMC/authman/limbo/protocol/blockstate"
 	"github.com/RoselleMC/authman/limbo/protocol/packetid"
 	"github.com/RoselleMC/authman/limbo/protocol/registrydata"
+	"github.com/google/uuid"
 )
 
 const protocol757 = int32(757)
@@ -33,6 +34,12 @@ const protocol772 = int32(772)
 const protocol773 = int32(773)
 const protocol774 = int32(774)
 const protocol775 = int32(775)
+const protocol776 = int32(776)
+
+// Minecraft 26.2 uses this UUID only to correlate server metrics. Vanilla and
+// Velocity share one ID across concurrent connections instead of using a
+// player identity or minting an ID for every login.
+var metricsSessionID = uuid.NewString()
 
 func serveModernPreConfigurationProtocol(ctx context.Context, conn net.Conn, services limbgo.SessionServices, player limbgo.Player, cfg modernProtocolConfig, registryData *registrydata.Data) error {
 	join, err := resolveJoin(ctx, services, player)
@@ -84,11 +91,13 @@ type modernProtocolConfig struct {
 	preConfigurationPortalCooldown bool
 	positionDismountVehicle        bool
 	loginSuccessNoProperties       bool
+	loginSuccessSessionID          bool
 	strictErrorHandling            bool
 	registryCodecNBT               bool
 	legacyPlayLogin                bool
 	positionV2                     bool
 	spawnInfoSeaLevel              bool
+	playLoginOnlineMode            bool
 	positionFlagsU32               bool
 	chunkHeightmapArray            bool
 	chunkHeightmapFullNBT          bool
@@ -193,7 +202,7 @@ func serveModernProtocol(ctx context.Context, conn net.Conn, reader *bufio.Reade
 			return err
 		}
 	} else {
-		if err := writeJoinGameModern(conn, spawn, world, cfg); err != nil {
+		if err := writeJoinGameModern(conn, player.Verified, spawn, world, cfg); err != nil {
 			return err
 		}
 	}
@@ -272,6 +281,11 @@ func writeLoginSuccessModern(conn net.Conn, player limbgo.Player, cfg modernProt
 	}
 	if !cfg.loginSuccessNoProperties {
 		if err := writeLoginSuccessProperties(&data, player.ProfileProperties); err != nil {
+			return err
+		}
+	}
+	if cfg.loginSuccessSessionID {
+		if err := writeUUID(&data, metricsSessionID); err != nil {
 			return err
 		}
 	}
@@ -526,7 +540,7 @@ func writeJoinGameLegacyModern(conn net.Conn, spawn limbgo.SpawnTarget, world li
 	return writeNamedPacketModern(conn, cfg, packetid.StatePlay, "login", data.Bytes())
 }
 
-func writeJoinGameModern(conn net.Conn, spawn limbgo.SpawnTarget, world limbgo.World, cfg modernProtocolConfig) error {
+func writeJoinGameModern(conn net.Conn, onlineMode bool, spawn limbgo.SpawnTarget, world limbgo.World, cfg modernProtocolConfig) error {
 	dimensionName := limbgo.NormalizeDimension(world.Dimension(), 256).Name
 	var data bytes.Buffer
 	if err := wire.WriteInt(&data, 1); err != nil {
@@ -588,6 +602,11 @@ func writeJoinGameModern(conn net.Conn, spawn limbgo.SpawnTarget, world limbgo.W
 	}
 	if cfg.spawnInfoSeaLevel {
 		if err := wire.WriteVarInt(&data, int32(spawn.Position.Y)); err != nil {
+			return err
+		}
+	}
+	if cfg.playLoginOnlineMode {
+		if err := wire.WriteBool(&data, onlineMode); err != nil {
 			return err
 		}
 	}

@@ -29,11 +29,13 @@ type modernProtocolConfigRecord struct {
 	PreConfigurationPortalCooldown bool   `json:"pre_configuration_portal_cooldown"`
 	PositionDismountVehicle        bool   `json:"position_dismount_vehicle"`
 	LoginSuccessNoProperties       bool   `json:"login_success_no_properties"`
+	LoginSuccessSessionID          bool   `json:"login_success_session_id"`
 	StrictErrorHandling            bool   `json:"strict_error_handling"`
 	RegistryCodecNBT               bool   `json:"registry_codec_nbt"`
 	LegacyPlayLogin                bool   `json:"legacy_play_login"`
 	PositionV2                     bool   `json:"position_v2"`
 	SpawnInfoSeaLevel              bool   `json:"spawn_info_sea_level"`
+	PlayLoginOnlineMode            bool   `json:"play_login_online_mode"`
 	PositionFlagsU32               bool   `json:"position_flags_u32"`
 	ChunkHeightmapArray            bool   `json:"chunk_heightmap_array"`
 	ChunkHeightmapFullNBT          bool   `json:"chunk_heightmap_full_nbt"`
@@ -154,11 +156,13 @@ func loadModernProtocolConfigs(raw []byte) (*ModernProtocols, error) {
 				PreConfigurationPortalCooldown: record.PreConfigurationPortalCooldown,
 				PositionDismountVehicle:        record.PositionDismountVehicle,
 				LoginSuccessNoProperties:       record.LoginSuccessNoProperties,
+				LoginSuccessSessionID:          record.LoginSuccessSessionID,
 				StrictErrorHandling:            record.StrictErrorHandling,
 				RegistryCodecNBT:               record.RegistryCodecNBT,
 				LegacyPlayLogin:                record.LegacyPlayLogin,
 				PositionV2:                     record.PositionV2,
 				SpawnInfoSeaLevel:              record.SpawnInfoSeaLevel,
+				PlayLoginOnlineMode:            record.PlayLoginOnlineMode,
 				PositionFlagsU32:               record.PositionFlagsU32,
 				ChunkHeightmapArray:            record.ChunkHeightmapArray,
 				ChunkHeightmapFullNBT:          record.ChunkHeightmapFullNBT,
@@ -198,11 +202,13 @@ func modernProtocolConfigFromLayout(protocol, packetProtocol, dataProtocol, regi
 		preConfigurationPortalCooldown: layout.PreConfigurationPortalCooldown,
 		positionDismountVehicle:        layout.PositionDismountVehicle,
 		loginSuccessNoProperties:       layout.LoginSuccessNoProperties,
+		loginSuccessSessionID:          layout.LoginSuccessSessionID,
 		strictErrorHandling:            layout.StrictErrorHandling,
 		registryCodecNBT:               layout.RegistryCodecNBT,
 		legacyPlayLogin:                layout.LegacyPlayLogin,
 		positionV2:                     layout.PositionV2,
 		spawnInfoSeaLevel:              layout.SpawnInfoSeaLevel,
+		playLoginOnlineMode:            layout.PlayLoginOnlineMode,
 		positionFlagsU32:               layout.PositionFlagsU32,
 		chunkHeightmapArray:            layout.ChunkHeightmapArray,
 		chunkHeightmapFullNBT:          layout.ChunkHeightmapFullNBT,

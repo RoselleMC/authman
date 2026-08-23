@@ -258,5 +258,25 @@
     "legacy_chat_sender_uuid": true,
     "resource_pack_required_prompt": true,
     "portal_dialog": true
+  },
+  "776": {
+    "packet_id_protocol": 775,
+    "data_protocol": 774,
+    "registry_data_protocol": 776,
+    "login_start_uuid": "required",
+    "login_success_session_id": true,
+    "position_v2": true,
+    "spawn_info_sea_level": true,
+    "play_login_online_mode": true,
+    "position_flags_u32": true,
+    "chunk_heightmap_array": true,
+    "chunk_fixed_paletted_storage": true,
+    "encryption_request_authenticate": true,
+    "component_payload_nbt": true,
+    "component_hover_entity_id_int_array": true,
+    "component_default_item_quantity": true,
+    "legacy_chat_sender_uuid": true,
+    "resource_pack_required_prompt": true,
+    "portal_dialog": true
   }
 }

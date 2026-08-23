@@ -109,14 +109,14 @@ func TestProtocol340LoginAndChunk(t *testing.T) {
 	}
 }
 
-func TestPlayProtocolCoverageFrom188Through2612(t *testing.T) {
+func TestPlayProtocolCoverageFrom188Through262(t *testing.T) {
 	modernProtocols, err := DefaultModernProtocols()
 	if err != nil {
 		t.Fatalf("load modern protocols: %v", err)
 	}
 	var missing []int32
 	for _, protocol := range versions.Protocols() {
-		if protocol < 47 || protocol > 775 {
+		if protocol < 47 || protocol > 776 {
 			continue
 		}
 		if !hasPlayProtocolAdapter(protocol, modernProtocols) {
@@ -445,6 +445,7 @@ func TestConfigurationTransferSkipsWorldJoin(t *testing.T) {
 		protocol773,
 		protocol774,
 		protocol775,
+		protocol776,
 	} {
 		t.Run(fmt.Sprintf("protocol_%d", protocol), func(t *testing.T) {
 			testConfigurationTransferSkipsWorldJoin(t, protocol)
@@ -455,8 +456,17 @@ func TestConfigurationTransferSkipsWorldJoin(t *testing.T) {
 func testConfigurationTransferSkipsWorldJoin(t *testing.T, protocol int32) {
 	t.Helper()
 	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
 	defer clientConn.Close()
 	registrySource := &countingRegistrySource{}
+	packetProtocol := protocol
+	modernProtocols, err := DefaultModernProtocols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, ok := modernProtocols.configFor(protocol); ok {
+		packetProtocol = cfg.packetProtocol()
+	}
 
 	gotEvent := make(chan limbgo.ConfigurationEvent, 1)
 	joinCalled := make(chan struct{}, 1)
@@ -487,11 +497,11 @@ func testConfigurationTransferSkipsWorldJoin(t *testing.T, protocol int32) {
 
 	loginProtocol(t, clientConn, protocol, false)
 	reader := bufio.NewReader(clientConn)
-	assertPacketID(t, reader, protocol, packetid.StateLogin, "success")
-	writeServerboundNamedPacket(t, clientConn, protocol, packetid.StateLogin, "login_acknowledged", nil)
-	cookiePacket := assertPacketID(t, reader, protocol, packetid.StateConfiguration, "store_cookie")
+	assertPacketID(t, reader, packetProtocol, packetid.StateLogin, "success")
+	writeServerboundNamedPacket(t, clientConn, packetProtocol, packetid.StateLogin, "login_acknowledged", nil)
+	cookiePacket := assertPacketID(t, reader, packetProtocol, packetid.StateConfiguration, "store_cookie")
 	assertStoreCookiePacket(t, cookiePacket.Data, "authman:transfer", []byte("configuration-grant"))
-	transferPacket := assertPacketID(t, reader, protocol, packetid.StateConfiguration, "transfer")
+	transferPacket := assertPacketID(t, reader, packetProtocol, packetid.StateConfiguration, "transfer")
 	assertTransferPacket(t, transferPacket.Data, "velocity.internal", 25566)
 
 	event := <-gotEvent
@@ -545,6 +555,38 @@ func TestProtocol774LoginConfigurationAndChunk(t *testing.T) {
 
 func TestProtocol775LoginConfigurationAndChunk(t *testing.T) {
 	testModernLoginConfigurationAndChunkWithPacketProtocol(t, protocol775, protocol775)
+}
+
+func TestProtocol776LoginConfigurationAndChunk(t *testing.T) {
+	testModernLoginConfigurationAndChunkWithPacketProtocol(t, protocol776, protocol775)
+}
+
+func TestProtocol776PlayLoginReportsVerifiedOnlineMode(t *testing.T) {
+	protocols, err := DefaultModernProtocols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := protocols.configFor(protocol776)
+	if !ok {
+		t.Fatal("missing protocol 776 config")
+	}
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- writeJoinGameModern(serverConn, true, limbgo.SpawnTarget{
+			World: "spawn", Position: limbgo.Vec3{X: 0, Y: 64, Z: 0}, GameMode: limbgo.GameModeAdventure,
+		}, testWorld(), cfg)
+	}()
+
+	packet := assertPacketID(t, bufio.NewReader(clientConn), protocol775, packetid.StatePlay, "login")
+	if len(packet.Data) < 2 || packet.Data[len(packet.Data)-2] != 1 || packet.Data[len(packet.Data)-1] != 0 {
+		t.Fatalf("protocol 776 play login suffix = %v, want onlineMode=true and enforcesSecureChat=false", packet.Data[max(0, len(packet.Data)-2):])
+	}
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProtocolPolicyRejectsBeforeLoginStart(t *testing.T) {
@@ -1809,25 +1851,31 @@ func testModernLoginConfigurationAndChunkWithPacketProtocol(t *testing.T, protoc
 	writeLoginStartPacket(t, clientConn, protocol, "TestPlayer", "")
 
 	reader := bufio.NewReader(clientConn)
-	assertPacketID(t, reader, packetProtocol, packetid.StateLogin, "success")
+	successPacket := assertPacketID(t, reader, packetProtocol, packetid.StateLogin, "success")
+	if protocol == protocol776 {
+		assertModernLoginSuccessWithSessionID(t, successPacket.Data, limbgo.OfflineUUID("TestPlayer"), "TestPlayer", 0)
+	}
 	writeServerboundNamedPacket(t, clientConn, packetProtocol, packetid.StateLogin, "login_acknowledged", nil)
 
 	for i := 0; i < expectedRegistryPacketCount(t, protocol); i++ {
 		assertPacketID(t, reader, packetProtocol, packetid.StateConfiguration, "registry_data")
 	}
 	tagsPacket := assertPacketID(t, reader, packetProtocol, packetid.StateConfiguration, "tags")
-	if protocol == protocol774 || protocol == protocol775 {
+	if protocol == protocol774 || protocol == protocol775 || protocol == protocol776 {
 		assertTagsPacketIncludes(t, tagsPacket.Data, "minecraft:item", "minecraft:enchantable/head_armor")
 	}
 	assertPacketID(t, reader, packetProtocol, packetid.StateConfiguration, "finish_configuration")
 	writeServerboundNamedPacket(t, clientConn, packetProtocol, packetid.StateConfiguration, "finish_configuration", nil)
 
-	assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "login")
+	loginPacket := assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "login")
+	if protocol == protocol776 && (len(loginPacket.Data) < 2 || loginPacket.Data[len(loginPacket.Data)-2] != 0 || loginPacket.Data[len(loginPacket.Data)-1] != 0) {
+		t.Fatalf("protocol 776 play login suffix = %v, want offline onlineMode=false and enforcesSecureChat=false", loginPacket.Data[max(0, len(loginPacket.Data)-2):])
+	}
 	assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "position")
 	assertModernChunkViewPackets(t, reader, packetProtocol)
 	assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "chunk_batch_start")
 	chunkPacket := assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "map_chunk")
-	assertFirstChunkBlockModern(t, chunkPacket.Data, protocol >= protocol770, false, false, protocol == protocol775, 1)
+	assertFirstChunkBlockModern(t, chunkPacket.Data, protocol >= protocol770, false, false, protocol >= protocol775, 1)
 	assertPacketID(t, reader, packetProtocol, packetid.StatePlay, "chunk_batch_finished")
 
 	if err := <-errCh; err != nil {
@@ -2519,6 +2567,14 @@ func writeEncryptionResponseFromRequest(t *testing.T, conn net.Conn, protocol in
 }
 
 func assertModernLoginSuccess(t *testing.T, data []byte, wantUUID string, wantName string, wantProperties int32) {
+	assertModernLoginSuccessLayout(t, data, wantUUID, wantName, wantProperties, false)
+}
+
+func assertModernLoginSuccessWithSessionID(t *testing.T, data []byte, wantUUID string, wantName string, wantProperties int32) {
+	assertModernLoginSuccessLayout(t, data, wantUUID, wantName, wantProperties, true)
+}
+
+func assertModernLoginSuccessLayout(t *testing.T, data []byte, wantUUID string, wantName string, wantProperties int32, hasSessionID bool) {
 	t.Helper()
 	reader := bytes.NewReader(data)
 	uuidBytes := make([]byte, 16)
@@ -2558,6 +2614,15 @@ func assertModernLoginSuccess(t *testing.T, data []byte, wantUUID string, wantNa
 			if _, err := wire.ReadString(reader, 32767); err != nil {
 				t.Fatalf("read property signature: %v", err)
 			}
+		}
+	}
+	if hasSessionID {
+		sessionID := make([]byte, 16)
+		if _, err := reader.Read(sessionID); err != nil {
+			t.Fatalf("read login metrics session id: %v", err)
+		}
+		if bytes.Equal(sessionID, make([]byte, 16)) {
+			t.Fatal("login metrics session id is zero")
 		}
 	}
 	if reader.Len() != 0 {

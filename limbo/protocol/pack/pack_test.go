@@ -21,10 +21,10 @@ func TestDefaultPackMetadata(t *testing.T) {
 	if metadata.Name != "authman-default" || metadata.Version != "builtin-1" {
 		t.Fatalf("unexpected metadata: %+v", metadata)
 	}
-	if len(metadata.Protocols) != 19 || metadata.Protocols[0] != 757 || metadata.Protocols[len(metadata.Protocols)-1] != 775 {
+	if len(metadata.Protocols) != 20 || metadata.Protocols[0] != 757 || metadata.Protocols[len(metadata.Protocols)-1] != 776 {
 		t.Fatalf("unexpected protocols: %v", metadata.Protocols)
 	}
-	if !contains(metadata.MinecraftVersions, "1.21.6") || !contains(metadata.MinecraftVersions, "1.21.11") || !contains(metadata.MinecraftVersions, "26.1.2") {
+	if !contains(metadata.MinecraftVersions, "1.21.6") || !contains(metadata.MinecraftVersions, "1.21.11") || !contains(metadata.MinecraftVersions, "26.1.2") || !contains(metadata.MinecraftVersions, "26.2") {
 		t.Fatalf("missing release names: %v", metadata.MinecraftVersions)
 	}
 	if len(metadata.SHA256) != 64 {
@@ -37,6 +37,10 @@ func TestDefaultPackMetadata(t *testing.T) {
 	preDialog, ok := loaded.Protocol(770)
 	if !ok || preDialog.Layout.PortalDialog {
 		t.Fatalf("protocol 770 unexpectedly enables portal dialog: %+v", preDialog.Layout)
+	}
+	latest, ok := loaded.Protocol(776)
+	if !ok || latest.PacketIDProtocol != 775 || latest.RegistryDataProtocol != 776 || !latest.Layout.LoginSuccessSessionID || !latest.Layout.PlayLoginOnlineMode {
+		t.Fatalf("protocol 776 is missing 26.2 runtime semantics: %+v", latest)
 	}
 }
 

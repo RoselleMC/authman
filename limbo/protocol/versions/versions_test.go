@@ -10,6 +10,7 @@ func TestLookupProtocol(t *testing.T) {
 		767: "1.21.1",
 		774: "1.21.11",
 		775: "26.1.2",
+		776: "26.2",
 	}
 
 	for protocol, wantLatest := range cases {
@@ -28,8 +29,8 @@ func TestLatestRelease(t *testing.T) {
 	if !ok {
 		t.Fatal("no latest release")
 	}
-	if latest.MinecraftVersion != "26.1.2" || latest.Protocol != 775 {
-		t.Fatalf("latest = %+v, want 26.1.2 protocol 775", latest)
+	if latest.MinecraftVersion != "26.2" || latest.Protocol != 776 {
+		t.Fatalf("latest = %+v, want 26.2 protocol 776", latest)
 	}
 }
 

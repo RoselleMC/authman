@@ -92,7 +92,72 @@ func TestPortalProtocolPackHotSyncKeepsLastGoodSnapshot(t *testing.T) {
 	}
 }
 
+func TestPortalProtocolPackSyncKeepsNewerEmbeddedDefaultOverCoreBuiltin(t *testing.T) {
+	olderRaw := rewritePortalProtocolPackManifest(t, protocolpack.DefaultZip(), func(manifest *protocolpack.Manifest) {
+		manifest.Version = "older-core-builtin"
+		manifest.Protocols = manifest.Protocols[:len(manifest.Protocols)-1]
+	})
+	older, err := protocolpack.LoadZip(olderRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetches := 0
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(olderRaw)
+	}))
+	defer core.Close()
+
+	store, err := protocolpack.NewDefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.ProtocolPack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{CoreURL: core.URL, NodeToken: "node-secret", NodeName: "pack-test"}
+	p := &portal{
+		cfg:       cfg,
+		client:    newCoreClient(cfg),
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		protocols: store,
+	}
+	desired := protocolPackSync{
+		Source: "builtin",
+		Configured: protocolPackInfo{
+			SHA256:    older.Metadata().SHA256,
+			Protocols: portalProtocolMetadata(older).Protocols,
+		},
+		DownloadPath: "/api/node/limbo/protocol-pack",
+	}
+
+	if err := p.syncProtocolPack(context.Background(), desired); err != nil {
+		t.Fatalf("sync older Core builtin: %v", err)
+	}
+	after, err := store.ProtocolPack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatal("older Core builtin replaced the newer embedded protocol pack")
+	}
+	if fetches != 0 {
+		t.Fatalf("older Core builtin was downloaded %d times", fetches)
+	}
+	if report := p.protocolPackReport(); report.SHA256 != before.Metadata().SHA256 || report.LastError != "" {
+		t.Fatalf("unexpected retained pack report: %+v", report)
+	}
+}
+
 func rewritePortalProtocolPack(t *testing.T, raw []byte, version string) []byte {
+	return rewritePortalProtocolPackManifest(t, raw, func(manifest *protocolpack.Manifest) {
+		manifest.Version = version
+	})
+}
+
+func rewritePortalProtocolPackManifest(t *testing.T, raw []byte, update func(*protocolpack.Manifest)) []byte {
 	t.Helper()
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
@@ -117,7 +182,7 @@ func rewritePortalProtocolPack(t *testing.T, raw []byte, version string) []byte 
 	if err := json.Unmarshal(files["manifest.json"], &manifest); err != nil {
 		t.Fatal(err)
 	}
-	manifest.Version = version
+	update(&manifest)
 	files["manifest.json"], err = json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)

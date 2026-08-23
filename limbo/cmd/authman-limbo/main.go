@@ -2370,6 +2370,16 @@ func (p *portal) syncProtocolPack(ctx context.Context, desired protocolPackSync)
 		p.setProtocolError("")
 		return nil
 	}
+	if err == nil && keepNewerEmbeddedProtocolPack(current, desired) {
+		p.setProtocolError("")
+		p.logger.Debug("keeping newer embedded Authman protocol pack over Core builtin",
+			"active_sha256", current.Metadata().SHA256,
+			"active_protocols", portalProtocolMetadata(current).Protocols,
+			"configured_sha256", desiredSHA,
+			"configured_protocols", desired.Configured.Protocols,
+		)
+		return nil
+	}
 	downloadPath := strings.TrimSpace(desired.DownloadPath)
 	if !strings.HasPrefix(downloadPath, "/api/node/limbo/") {
 		downloadPath = "/api/node/limbo/protocol-pack"
@@ -2397,6 +2407,32 @@ func (p *portal) syncProtocolPack(ctx context.Context, desired protocolPackSync)
 	p.setProtocolError("")
 	p.logger.Info("activated Authman protocol pack", "source", desired.Source, "name", metadata.Name, "version", metadata.Version, "sha256", metadata.SHA256, "minecraft_versions", portalProtocolMetadata(loaded).MinecraftVersions)
 	return nil
+}
+
+func keepNewerEmbeddedProtocolPack(current *protocolpack.Pack, desired protocolPackSync) bool {
+	if current == nil || !strings.EqualFold(strings.TrimSpace(desired.Source), "builtin") {
+		return false
+	}
+	embedded, err := protocolpack.Default()
+	if err != nil || current.Metadata().SHA256 != embedded.Metadata().SHA256 {
+		return false
+	}
+	currentMax, currentOK := maxProtocol(portalProtocolMetadata(current).Protocols)
+	desiredMax, desiredOK := maxProtocol(desired.Configured.Protocols)
+	return currentOK && desiredOK && currentMax > desiredMax
+}
+
+func maxProtocol(protocols []int32) (int32, bool) {
+	if len(protocols) == 0 {
+		return 0, false
+	}
+	maximum := protocols[0]
+	for _, protocol := range protocols[1:] {
+		if protocol > maximum {
+			maximum = protocol
+		}
+	}
+	return maximum, true
 }
 
 func (p *portal) setProtocolError(value string) {
